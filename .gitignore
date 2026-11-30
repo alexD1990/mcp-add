@@ -1,0 +1,7 @@
+/mcp
+/mcp.exe
+/bin/
+/dist/
+
+# local MCP server made by `mcp add` (machine-specific paths)
+.mcp/

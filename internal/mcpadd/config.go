@@ -1,0 +1,111 @@
+package mcpadd
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+)
+
+// ErrAborted means the user declined a prompt. Callers should exit 0.
+var ErrAborted = errors.New("aborted")
+
+// RegisterServer merges entry under name into the Claude Desktop config at
+// configPath, keeping everything else in the file. Asks before replacing an
+// existing entry.
+func (u *UI) RegisterServer(configPath, name string, entry map[string]any) error {
+	cfg, err := readConfig(configPath)
+	if err != nil {
+		return err
+	}
+
+	servers := map[string]any{}
+	if raw, ok := cfg[rootKey]; ok && raw != nil {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			return fmt.Errorf("'%s' in %s is not an object. Fix the config file first", rootKey, configPath)
+		}
+		servers = m
+	}
+
+	if _, exists := servers[name]; exists {
+		u.Warnf("'%s' is already configured in Claude Desktop.", name)
+		if !u.Confirm("Overwrite it?", false) {
+			return ErrAborted
+		}
+	}
+
+	servers[name] = entry
+	cfg[rootKey] = servers
+	return writeJSONAtomic(configPath, cfg)
+}
+
+// readConfig parses the Claude Desktop config. A missing or empty file gives an empty map.
+func readConfig(path string) (map[string]any, error) {
+	cfg := map[string]any{}
+	data, err := os.ReadFile(path)
+	switch {
+	case err == nil:
+		if len(bytes.TrimSpace(data)) > 0 {
+			if err := json.Unmarshal(data, &cfg); err != nil {
+				return nil, fmt.Errorf("could not parse %s: %w", path, err)
+			}
+		}
+	case errors.Is(err, fs.ErrNotExist):
+	default:
+		return nil, fmt.Errorf("reading %s: %w", path, err)
+	}
+	if cfg == nil { // file contained "null"
+		cfg = map[string]any{}
+	}
+	return cfg, nil
+}
+
+// writeJSONAtomic writes v as indented JSON via a temp file + rename, so a
+// crash never leaves a half-written Claude config. Keeps existing file mode
+// and writes through symlinks.
+func writeJSONAtomic(path string, v any) error {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(v); err != nil {
+		return err
+	}
+
+	mode := fs.FileMode(0o644)
+	if fi, err := os.Stat(path); err == nil {
+		mode = fi.Mode().Perm()
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("creating %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, ".mcp-add-*.tmp")
+	if err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName) // no-op after a successful rename
+
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
+		tmp.Close()
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	if err := os.Chmod(tmpName, mode); err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	return nil
+}

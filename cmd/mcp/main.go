@@ -1,0 +1,117 @@
+// Command mcp scaffolds a local MCP server for a directory and registers it
+// with Claude Desktop.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/alexD1990/mcp-add/internal/mcpadd"
+)
+
+var version = "dev" // set with -ldflags "-X main.version=..."
+
+const usage = `mcp — set up local MCP servers for Claude Desktop and keep them in sync
+
+Usage:
+  mcp add [flags] [dir]      Create dir/.mcp/server.py and add it to Claude Desktop
+  mcp remove [flags] [dir]   Remove dir's server from Claude Desktop and delete dir/.mcp
+  mcp status [flags] [dir]   Show servers out of sync and offer to clean up
+
+dir defaults to the current directory.
+
+add:
+  By default the server is read-only: read_file, list_directory, search_content.
+  -w, --write            Also add write_file, edit_file and git tools
+                         (git_status, git_diff, git_log, git_commit), plus
+                         go_build and go_test when the folder has a go.mod
+  --name string          Server name in Claude Desktop (default: directory name)
+
+remove:
+  --name string          Also remove the Claude Desktop entry with this name
+
+status:
+  Lists servers made by mcp add (or apm add) in Claude Desktop. Flags entries
+  whose .mcp/server.py is gone, and a dir/.mcp that Claude doesn't know about.
+
+Common flags:
+  --config-path string   Path to claude_desktop_config.json (normally found automatically)
+  -y, --yes              Answer yes to every prompt
+
+Other:
+  mcp --version
+  mcp --help
+`
+
+func main() { os.Exit(run(os.Args[1:])) }
+
+func run(args []string) int {
+	if len(args) == 0 {
+		fmt.Fprint(os.Stderr, usage)
+		return 2
+	}
+	switch args[0] {
+	case "add":
+		return runCmd("add", args[1:], mcpadd.Run)
+	case "remove", "rm":
+		return runCmd("remove", args[1:], mcpadd.Remove)
+	case "status":
+		return runCmd("status", args[1:], mcpadd.Status)
+	case "-h", "--help", "help":
+		fmt.Print(usage)
+		return 0
+	case "-v", "--version", "version":
+		fmt.Println("mcp", version)
+		return 0
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n%s", args[0], usage)
+		return 2
+	}
+}
+
+func runCmd(cmd string, args []string, fn func(mcpadd.Options, *mcpadd.UI) error) int {
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var opts mcpadd.Options
+	var yes bool
+	fs.StringVar(&opts.ConfigPath, "config-path", "", "")
+	fs.BoolVar(&yes, "yes", false, "")
+	fs.BoolVar(&yes, "y", false, "")
+	if cmd == "add" || cmd == "remove" {
+		fs.StringVar(&opts.Name, "name", "", "")
+	}
+	if cmd == "add" {
+		fs.BoolVar(&opts.Write, "write", false, "")
+		fs.BoolVar(&opts.Write, "w", false, "")
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Print(usage)
+			return 0
+		}
+		fmt.Fprintf(os.Stderr, "mcp %s: %v\n\n%s", cmd, err, usage)
+		return 2
+	}
+	switch fs.NArg() {
+	case 0:
+	case 1:
+		opts.Dir = fs.Arg(0)
+	default:
+		fmt.Fprintf(os.Stderr, "too many arguments: %v (flags go before dir)\n", fs.Args())
+		return 2
+	}
+
+	u := mcpadd.NewUI(os.Stdin, os.Stdout, yes)
+	if err := fn(opts, u); err != nil {
+		if errors.Is(err, mcpadd.ErrAborted) {
+			fmt.Println("Aborted.")
+			return 0
+		}
+		fmt.Fprintf(os.Stderr, "%s %v\n", u.Red("Error:"), err)
+		return 1
+	}
+	return 0
+}

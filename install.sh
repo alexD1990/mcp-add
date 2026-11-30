@@ -1,0 +1,79 @@
+#!/bin/sh
+# Install mcp from the latest GitHub release.
+#
+#   curl -fsSL https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.sh | sh
+#
+# Environment:
+#   MCP_VERSION       release tag to install (default: latest), e.g. v0.1.0
+#   MCP_INSTALL_DIR   where to put the binary (default: ~/.local/bin)
+#   MCP_BIN_NAME      name of the installed command (default: mcp)
+set -eu
+
+REPO="alexD1990/mcp-add"
+VERSION="${MCP_VERSION:-latest}"
+BIN_DIR="${MCP_INSTALL_DIR:-$HOME/.local/bin}"
+BIN_NAME="${MCP_BIN_NAME:-mcp}"
+
+fail() { echo "error: $*" >&2; exit 1; }
+
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+case "$os" in
+  linux | darwin) ;;
+  *) fail "unsupported OS '$os'. On Windows, run this inside WSL." ;;
+esac
+
+arch=$(uname -m)
+case "$arch" in
+  x86_64 | amd64) arch=amd64 ;;
+  aarch64 | arm64) arch=arm64 ;;
+  *) fail "unsupported architecture '$arch'" ;;
+esac
+
+if [ "$VERSION" = latest ]; then
+  VERSION=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" |
+    sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+  [ -n "$VERSION" ] || fail "could not find the latest release of $REPO"
+fi
+
+archive="mcp_${VERSION#v}_${os}_${arch}.tar.gz"
+base="https://github.com/$REPO/releases/download/$VERSION"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+echo "Downloading mcp $VERSION ($os/$arch)..."
+curl -fsSL "$base/$archive" -o "$tmp/$archive" || fail "download failed: $base/$archive"
+curl -fsSL "$base/checksums.txt" -o "$tmp/checksums.txt" || fail "download failed: $base/checksums.txt"
+
+expected=$(grep " $archive\$" "$tmp/checksums.txt" | cut -d ' ' -f 1)
+[ -n "$expected" ] || fail "$archive is not in checksums.txt"
+if command -v sha256sum >/dev/null 2>&1; then
+  actual=$(sha256sum "$tmp/$archive" | cut -d ' ' -f 1)
+else
+  actual=$(shasum -a 256 "$tmp/$archive" | cut -d ' ' -f 1)
+fi
+[ "$expected" = "$actual" ] || fail "checksum mismatch for $archive"
+echo "Checksum OK"
+
+tar -xzf "$tmp/$archive" -C "$tmp" mcp
+mkdir -p "$BIN_DIR"
+mv "$tmp/mcp" "$BIN_DIR/$BIN_NAME"
+chmod 755 "$BIN_DIR/$BIN_NAME"
+echo "Installed mcp $VERSION to $BIN_DIR/$BIN_NAME"
+
+# Warn if another command with the same name comes first on PATH.
+first=$(command -v "$BIN_NAME" 2>/dev/null || true)
+if [ -n "$first" ] && [ "$first" != "$BIN_DIR/$BIN_NAME" ]; then
+  echo
+  echo "warning: '$BIN_NAME' on your PATH is $first, not the one just installed."
+  echo "See https://github.com/$REPO#command-name-clash"
+fi
+
+case ":$PATH:" in
+  *":$BIN_DIR:"*) ;;
+  *)
+    echo
+    echo "$BIN_DIR is not on your PATH. Add it with:"
+    echo "  echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.bashrc && source ~/.bashrc"
+    ;;
+esac
