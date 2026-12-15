@@ -6,6 +6,11 @@ All notable changes to `mcp` are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-15
+
+Tested on Windows 11 (no WSL) with Claude Desktop (MSIX) and Antigravity,
+and in WSL against the Windows apps.
+
 ### Added
 
 - Google Antigravity support. `mcp add --client antigravity` adds the server
@@ -69,5 +74,6 @@ All notable changes to `mcp` are listed here. The format follows
   offer to clean up.
 - Install script for Linux, macOS and WSL.
 
-[Unreleased]: https://github.com/alexD1990/mcp-add/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/alexD1990/mcp-add/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/alexD1990/mcp-add/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/alexD1990/mcp-add/releases/tag/v0.1.0
