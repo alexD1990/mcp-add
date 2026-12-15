@@ -2,14 +2,15 @@ package mcpadd
 
 import (
 	"encoding/json"
-	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 )
 
-// rootKey is the key in claude_desktop_config.json that holds the servers.
+// rootKey is the key that holds the servers in every client config we write.
 const rootKey = "mcpServers"
 
 func homeDir() string {
@@ -17,19 +18,124 @@ func homeDir() string {
 	return h
 }
 
-// candidatePaths lists where Claude Desktop keeps its config on each OS.
-func candidatePaths() []string {
-	h := homeDir()
-	return []string{
-		filepath.Join(h, "AppData", "Roaming", "Claude", "claude_desktop_config.json"),
-		filepath.Join(h, "AppData", "Local", "Packages", "AnthropicPBC.Claude_p3wjhkq2mfxz8", "LocalCache", "Roaming", "Claude", "claude_desktop_config.json"),
-		filepath.Join(h, "Library", "Application Support", "Claude", "claude_desktop_config.json"),
-		filepath.Join(h, ".config", "Claude", "claude_desktop_config.json"),
-	}
+// Client is an app that reads MCP servers from a JSON file with a top-level
+// "mcpServers" object, where each server is {"command": ..., "args": [...]}.
+type Client struct {
+	ID       string // key in ~/.mcp-add/config.json, e.g. "claude-desktop"
+	Name     string // shown to the user
+	FileName string // config file name, for prompts and help
+	Reload   string // what the user must do after the config changed
+
+	// files are config files relative to the home folder, most preferred
+	// first; they may hold glob patterns. The first one that exists is used.
+	files []string
+	// installDirs (relative to home, may hold glob patterns) show that the
+	// app has been started but has no MCP config yet. The config is then
+	// created at newFile (relative to home), or, when newFile is empty, as
+	// FileName inside the installDir that was found. No installDirs means
+	// the config file must already exist.
+	installDirs []string
+	newFile     string
 }
 
-// wslGlob finds the Windows-side Claude Desktop config from inside WSL.
-const wslGlob = "/mnt/c/Users/*/AppData/Roaming/Claude/claude_desktop_config.json"
+// msixClaude matches Claude Desktop's MSIX package folder. Its name depends
+// on how it was installed (e.g. AnthropicPBC.Claude_p3wjhkq2mfxz8 or
+// Claude_pzs8sxrjxfjjc), so it is matched by pattern.
+var msixClaude = filepath.Join("AppData", "Local", "Packages", "*Claude_*", "LocalCache", "Roaming", "Claude")
+
+var (
+	ClaudeDesktop = &Client{
+		ID:       "claude-desktop",
+		Name:     "Claude Desktop",
+		FileName: "claude_desktop_config.json",
+		Reload:   "Restart Claude Desktop",
+		files: []string{
+			filepath.Join("AppData", "Roaming", "Claude", "claude_desktop_config.json"),
+			filepath.Join(msixClaude, "claude_desktop_config.json"),
+			filepath.Join("Library", "Application Support", "Claude", "claude_desktop_config.json"),
+			filepath.Join(".config", "Claude", "claude_desktop_config.json"),
+		},
+		// Claude Desktop only writes its config once you open Settings →
+		// Developer → Edit Config. Its data folder exists after the first
+		// start, so the config can be created there.
+		installDirs: []string{
+			filepath.Join("AppData", "Roaming", "Claude"),
+			msixClaude,
+			filepath.Join("Library", "Application Support", "Claude"),
+			filepath.Join(".config", "Claude"),
+		},
+	}
+
+	// Antigravity 2.0, the Antigravity IDE and the Antigravity CLI share
+	// ~/.gemini/config/mcp_config.json. Versions before 2.0 used
+	// ~/.gemini/antigravity/mcp_config.json (now often a symlink to the
+	// shared file; writes go through symlinks).
+	Antigravity = &Client{
+		ID:       "antigravity",
+		Name:     "Antigravity",
+		FileName: "mcp_config.json",
+		Reload:   "Restart Antigravity (or reload with /mcp in the Antigravity CLI)",
+		files: []string{
+			filepath.Join(".gemini", "config", "mcp_config.json"),
+			filepath.Join(".gemini", "antigravity", "mcp_config.json"),
+		},
+		newFile: filepath.Join(".gemini", "config", "mcp_config.json"),
+		installDirs: []string{
+			filepath.Join(".gemini", "config"),
+			filepath.Join(".gemini", "antigravity"),
+			filepath.Join(".gemini", "antigravity-ide"),
+			filepath.Join(".gemini", "antigravity-cli"),
+		},
+	}
+
+	// Clients lists every supported client, in the order they are shown.
+	Clients = []*Client{ClaudeDesktop, Antigravity}
+)
+
+// ParseClients turns a --client value into clients. It takes a comma
+// separated list of "claude" and "antigravity" (with a few aliases), or
+// "all". all reports whether "all" was given.
+func ParseClients(s string) (clients []*Client, all bool, err error) {
+	seen := map[*Client]bool{}
+	add := func(c *Client) {
+		if !seen[c] {
+			seen[c] = true
+			clients = append(clients, c)
+		}
+	}
+	for _, part := range strings.Split(s, ",") {
+		switch strings.ToLower(strings.TrimSpace(part)) {
+		case "":
+		case "all":
+			return Clients, true, nil
+		case "claude", "claude-desktop", "claude_desktop":
+			add(ClaudeDesktop)
+		case "antigravity", "agy", "google-antigravity":
+			add(Antigravity)
+		default:
+			return nil, false, fmt.Errorf("unknown client %q (use claude, antigravity or all)", strings.TrimSpace(part))
+		}
+	}
+	if len(clients) == 0 {
+		return nil, false, fmt.Errorf("no client given (use claude, antigravity or all)")
+	}
+	return clients, false, nil
+}
+
+// clientNames joins client names with "or": "Claude Desktop or Antigravity".
+func clientNames(ts []target) string {
+	names := make([]string, len(ts))
+	for i, t := range ts {
+		names[i] = t.c.Name
+	}
+	return strings.Join(names, " or ")
+}
+
+// ── finding the config ───────────────────────────────────────────────────────
+
+// wslUsersGlob finds the Windows home folders from inside WSL. A variable so
+// tests can point it somewhere empty.
+var wslUsersGlob = "/mnt/c/Users/*"
 
 var isWSL = sync.OnceValue(func() bool {
 	data, err := os.ReadFile("/proc/version")
@@ -46,27 +152,83 @@ func WSLDistro() string {
 	return "Ubuntu"
 }
 
-// FindConfig returns the first existing Claude Desktop config.
-func FindConfig() (string, bool) {
+// searchHomes lists the home folders to look in: inside WSL the Windows ones
+// first (the desktop apps run on Windows), then our own.
+func searchHomes() []string {
+	var homes []string
 	if IsWSL() {
-		if m, _ := filepath.Glob(wslGlob); len(m) > 0 {
-			return m[0], true
+		m, _ := filepath.Glob(wslUsersGlob)
+		sort.Strings(m)
+		homes = append(homes, m...)
+	}
+	if h := homeDir(); h != "" {
+		homes = append(homes, h)
+	}
+	return homes
+}
+
+// expand returns home/rel, or the sorted matches when rel is a glob pattern.
+func expand(home, rel string) []string {
+	p := filepath.Join(home, rel)
+	if !strings.ContainsAny(rel, "*?[") {
+		return []string{p}
+	}
+	m, _ := filepath.Glob(p)
+	sort.Strings(m)
+	return m
+}
+
+// Find returns the client's config file: the first existing one, or, when
+// the client has been started but has no config yet, where to create it.
+func (c *Client) Find() (string, bool) {
+	homes := searchHomes()
+	for _, h := range homes {
+		for _, f := range c.files {
+			for _, p := range expand(h, f) {
+				if fileExists(p) {
+					return p, true
+				}
+			}
 		}
 	}
-	for _, p := range candidatePaths() {
-		if _, err := os.Stat(p); err == nil {
-			return p, true
+	for _, h := range homes {
+		for _, d := range c.installDirs {
+			for _, p := range expand(h, d) {
+				if !dirExists(p) {
+					continue
+				}
+				if c.newFile != "" {
+					return filepath.Join(h, c.newFile), true
+				}
+				return filepath.Join(p, c.FileName), true
+			}
 		}
 	}
 	return "", false
 }
 
-func checkedPaths() []string {
-	paths := candidatePaths()
+// FindConfig returns the first existing Claude Desktop config.
+func FindConfig() (string, bool) { return ClaudeDesktop.Find() }
+
+// checkedPaths lists where Find looked, for error messages.
+func (c *Client) checkedPaths() []string {
+	var paths []string
+	h := homeDir()
+	for _, f := range c.files {
+		paths = append(paths, filepath.Join(h, f))
+	}
 	if IsWSL() {
-		paths = append(paths, "(WSL) "+wslGlob)
+		for _, f := range c.files {
+			paths = append(paths, "(WSL) "+wslUsersGlob+"/"+filepath.ToSlash(f))
+		}
 	}
 	return paths
+}
+
+// usable reports whether p can be used as this client's config: it exists,
+// or the client may create it and its folder exists.
+func (c *Client) usable(p string) bool {
+	return fileExists(p) || (len(c.installDirs) > 0 && dirExists(filepath.Dir(p)))
 }
 
 // ── saved config path ─────────────────────────────────────────────────────────
@@ -81,7 +243,10 @@ func settingsPaths() []string {
 	}
 }
 
-func savedConfigPath() (string, bool) {
+// savedConfigPath returns the config path saved for client id. The settings
+// hold {"config_path": {"<client id>": "<path>"}}; an older plain string
+// means the Claude Desktop path.
+func savedConfigPath(id string) (string, bool) {
 	for _, p := range settingsPaths() {
 		data, err := os.ReadFile(p)
 		if err != nil {
@@ -93,11 +258,11 @@ func savedConfigPath() (string, bool) {
 		}
 		switch v := saved["config_path"].(type) {
 		case map[string]any:
-			if s, ok := v["claude-desktop"].(string); ok && s != "" {
+			if s, ok := v[id].(string); ok && s != "" {
 				return s, true
 			}
 		case string:
-			if v != "" {
+			if v != "" && id == ClaudeDesktop.ID {
 				return v, true
 			}
 		}
@@ -105,42 +270,60 @@ func savedConfigPath() (string, bool) {
 	return "", false
 }
 
-func saveConfigPath(path string) error {
-	return writeJSONAtomic(settingsPaths()[0], map[string]any{"config_path": path})
+// saveConfigPath remembers path for client id in ~/.mcp-add/config.json,
+// keeping the paths saved for other clients and any other settings.
+func saveConfigPath(id, path string) error {
+	file := settingsPaths()[0]
+	settings, err := readConfig(file)
+	if err != nil {
+		settings = map[string]any{}
+	}
+	paths := map[string]any{}
+	switch v := settings["config_path"].(type) {
+	case map[string]any:
+		paths = v
+	case string:
+		if v != "" {
+			paths[ClaudeDesktop.ID] = v
+		}
+	}
+	paths[id] = path
+	settings["config_path"] = paths
+	return writeJSONAtomic(file, settings)
 }
 
-// configPath finds the Claude Desktop config without prompting:
+// configPath finds the client's config without prompting:
 // override → saved path → auto-detect.
-func configPath(override string) (string, error) {
+func configPath(c *Client, override string) (string, error) {
 	if override != "" {
 		return override, nil
 	}
-	if p, ok := savedConfigPath(); ok && fileExists(p) {
+	if p, ok := savedConfigPath(c.ID); ok && c.usable(p) {
 		return p, nil
 	}
-	if p, ok := FindConfig(); ok {
+	if p, ok := c.Find(); ok {
 		return p, nil
 	}
-	return "", errors.New("Claude Desktop config not found. Use --config-path")
+	return "", fmt.Errorf("%s config not found. Use --config-path", c.Name)
 }
 
 // ResolveConfigPath is configPath, but asks for the path when nothing is
 // found and saves the answer for next time.
-func (u *UI) ResolveConfigPath(override string) (string, error) {
-	if p, err := configPath(override); err == nil {
+func (u *UI) ResolveConfigPath(c *Client, override string) (string, error) {
+	if p, err := configPath(c, override); err == nil {
 		return p, nil
 	}
-	u.Warnf("Claude Desktop config not found. Checked:")
-	for _, p := range checkedPaths() {
+	u.Warnf("%s config not found. Checked:", c.Name)
+	for _, p := range c.checkedPaths() {
 		u.Printf("  - %s\n", p)
 	}
 	for {
-		ans, ok := u.readLine("Enter path to claude_desktop_config.json (empty to abort): ")
+		ans, ok := u.readLine(fmt.Sprintf("Enter path to %s for %s (empty to abort): ", c.FileName, c.Name))
 		if !ok || ans == "" {
-			return "", errors.New("no config path given. Use --config-path")
+			return "", fmt.Errorf("no %s config path given. Use --config-path", c.Name)
 		}
-		if fileExists(ans) {
-			if err := saveConfigPath(ans); err != nil {
+		if c.usable(ans) {
+			if err := saveConfigPath(c.ID, ans); err != nil {
 				u.Warnf("could not save config path: %v", err)
 			}
 			return ans, nil

@@ -26,6 +26,12 @@ archives:
 checksum:
   name_template: checksums.txt
 
+# Tags like v0.2.0-rc.1 become GitHub pre-releases. GitHub never returns a
+# pre-release as "latest", so install.sh and install.ps1 keep installing the
+# newest stable release unless MCP_VERSION names the pre-release.
+release:
+  prerelease: auto
+
 changelog:
   use: github
   sort: asc

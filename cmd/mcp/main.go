@@ -1,5 +1,5 @@
 // Command mcp scaffolds a local MCP server for a directory and registers it
-// with Claude Desktop.
+// with Claude Desktop and/or Google Antigravity.
 package main
 
 import (
@@ -14,11 +14,12 @@ import (
 
 var version = "dev" // set with -ldflags "-X main.version=..."
 
-const usage = `mcp — set up local MCP servers for Claude Desktop and keep them in sync
+const usage = `mcp — set up local MCP servers for Claude Desktop and Antigravity, and keep them in sync
 
 Usage:
-  mcp add [flags] [dir]      Create dir/.mcp/server.py and add it to Claude Desktop
-  mcp remove [flags] [dir]   Remove dir's server from Claude Desktop and delete dir/.mcp
+  mcp add [flags] [dir]      Create dir/.mcp/server.py and add it to the installed
+                             apps (asks which when there are several)
+  mcp remove [flags] [dir]   Remove dir's server from every client and delete dir/.mcp
   mcp status [flags] [dir]   List servers and their tools, offer to clean up
 
 dir defaults to the current directory.
@@ -28,20 +29,31 @@ add:
   -w, --write            Also add write_file, edit_file and git tools
                          (git_status, git_diff, git_log, git_commit), plus
                          go_build and go_test when the folder has a go.mod
-  --name string          Server name in Claude Desktop (default: directory name)
+  --name string          Server name in the client (default: directory name)
+  --client string        Where to add it, without asking (default: the
+                         installed apps; asks when there are several):
+                           claude                Claude Desktop
+                           antigravity           Google Antigravity (2.0, IDE and CLI)
+                           claude,antigravity    both
+                           all                   every client that is installed
 
 remove:
-  --name string          Also remove the Claude Desktop entry with this name
+  --name string          Also remove entries with this name
+  --client string        Only these clients (default: every client found)
 
 status:
-  Lists servers made by mcp add (or apm add) in Claude Desktop, with their
+  Lists servers made by mcp add (or apm add) in each client, with their
   tools: read, write or read/write, and "+" when there are more (git, go, ...).
-  Flags entries whose .mcp/server.py is gone, and a dir/.mcp that Claude
-  doesn't know about.
+  Flags entries whose .mcp/server.py is gone, and a dir/.mcp that no
+  client knows about.
   -v, --verbose          List every tool under each server
+  --client string        Only these clients (default: every client found)
 
 Common flags:
-  --config-path string   Path to claude_desktop_config.json (normally found automatically)
+  --config-path string   Path to the client's config file (normally found
+                         automatically): claude_desktop_config.json, or
+                         ~/.gemini/config/mcp_config.json for Antigravity.
+                         Needs a single --client.
   -y, --yes              Answer yes to every prompt
 
 Other:
@@ -81,6 +93,7 @@ func runCmd(cmd string, args []string, fn func(mcpadd.Options, *mcpadd.UI) error
 	var opts mcpadd.Options
 	var yes bool
 	fs.StringVar(&opts.ConfigPath, "config-path", "", "")
+	fs.StringVar(&opts.Client, "client", "", "")
 	fs.BoolVar(&yes, "yes", false, "")
 	fs.BoolVar(&yes, "y", false, "")
 	if cmd == "add" || cmd == "remove" {

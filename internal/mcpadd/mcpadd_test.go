@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -103,7 +104,7 @@ func TestServerPyQuoting(t *testing.T) {
 
 func TestRegisterCreatesMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "mcp.json")
-	if err := testUI("").RegisterServer(path, "demo", entry); err != nil {
+	if err := testUI("").RegisterServer(Antigravity, path, "demo", entry); err != nil {
 		t.Fatal(err)
 	}
 	cfg := readJSON(t, path)
@@ -115,7 +116,7 @@ func TestRegisterCreatesMissingFile(t *testing.T) {
 func TestRegisterPreservesOtherContent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.json")
 	writeFile(t, path, `{"theme":"dark","mcpServers":{"other":{"command":"npx"}}}`)
-	if err := testUI("").RegisterServer(path, "demo", entry); err != nil {
+	if err := testUI("").RegisterServer(ClaudeDesktop, path, "demo", entry); err != nil {
 		t.Fatal(err)
 	}
 	cfg := readJSON(t, path)
@@ -123,7 +124,8 @@ func TestRegisterPreservesOtherContent(t *testing.T) {
 	if cfg["theme"] != "dark" || servers["other"] == nil || servers["demo"] == nil {
 		t.Fatalf("unexpected config: %v", cfg)
 	}
-	if fi, _ := os.Stat(path); fi.Mode().Perm() != 0o600 {
+	// Windows has no Unix permission bits to keep.
+	if fi, _ := os.Stat(path); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Errorf("file mode changed to %v", fi.Mode().Perm())
 	}
 }
@@ -142,7 +144,7 @@ func TestRegisterOverwritePrompt(t *testing.T) {
 	for _, c := range cases {
 		path := filepath.Join(t.TempDir(), "c.json")
 		writeFile(t, path, orig)
-		err := testUI(c.input).RegisterServer(path, "demo", entry)
+		err := testUI(c.input).RegisterServer(ClaudeDesktop, path, "demo", entry)
 		if c.aborted {
 			if !errors.Is(err, ErrAborted) {
 				t.Errorf("input %q: want ErrAborted, got %v", c.input, err)
@@ -166,7 +168,7 @@ func TestRegisterYesSkipsPrompt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.json")
 	writeFile(t, path, `{"mcpServers":{"demo":{"command":"old"}}}`)
 	u := NewUI(strings.NewReader(""), io.Discard, true)
-	if err := u.RegisterServer(path, "demo", entry); err != nil {
+	if err := u.RegisterServer(ClaudeDesktop, path, "demo", entry); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -174,7 +176,7 @@ func TestRegisterYesSkipsPrompt(t *testing.T) {
 func TestRegisterRejectsNonObjectRoot(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.json")
 	writeFile(t, path, `{"mcpServers":[]}`)
-	if err := testUI("").RegisterServer(path, "demo", entry); err == nil {
+	if err := testUI("").RegisterServer(ClaudeDesktop, path, "demo", entry); err == nil {
 		t.Fatal("expected error for non-object mcpServers")
 	}
 }
@@ -182,7 +184,7 @@ func TestRegisterRejectsNonObjectRoot(t *testing.T) {
 func TestRegisterRejectsInvalidJSON(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.json")
 	writeFile(t, path, `{ // comment`)
-	if err := testUI("").RegisterServer(path, "demo", entry); err == nil {
+	if err := testUI("").RegisterServer(ClaudeDesktop, path, "demo", entry); err == nil {
 		t.Fatal("expected parse error")
 	}
 	if data, _ := os.ReadFile(path); string(data) != `{ // comment` {
