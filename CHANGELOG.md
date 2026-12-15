@@ -8,6 +8,21 @@ All notable changes to `mcp` are listed here. The format follows
 
 ### Added
 
+- Google Antigravity support. `mcp add --client antigravity` adds the server
+  to `~/.gemini/config/mcp_config.json`, the config shared by Antigravity 2.0,
+  the Antigravity IDE and the Antigravity CLI. The file is created if
+  Antigravity is installed but has no MCP config yet, and the pre-2.0
+  `~/.gemini/antigravity/mcp_config.json` is used when it's the only one.
+- `--client` on every command: `claude`, `antigravity`, `claude,antigravity`
+  or `all`.
+- `mcp status` shows one table per app, and `mcp remove` removes the server
+  from every app that has it.
+- `install.ps1`: install on Windows without WSL, from PowerShell or cmd. Puts
+  `mcp.exe` in `%LOCALAPPDATA%\Programs\mcp-add`, adds it to the user `PATH`
+  and warns when no Python is found.
+- Tags like `v0.2.0-rc.1` are published as GitHub pre-releases, which the
+  install scripts only install when asked for by `MCP_VERSION`.
+- Tests run on Linux, macOS and Windows, on `main` and `dev`.
 - `mcp status` shows what each server can do in a new **Tools** column:
   `read`, `write` or `read/write`, with `+` when it has more tools (git, go, …).
   A note under the list says which groups the `+` stands for.
@@ -19,6 +34,13 @@ All notable changes to `mcp` are listed here. The format follows
 
 ### Changed
 
+- `--config-path` applies to one client; combine it with `--client
+  antigravity` for an Antigravity config.
+- Config paths entered at the prompt are saved per app in
+  `~/.mcp-add/config.json` (`{"config_path": {"claude-desktop": …,
+  "antigravity": …}}`). An older single saved path still works for Claude
+  Desktop.
+- A `.mcp/` folder that no app knows about is listed under **This folder**.
 - `mcp status` now prints a header row (Server, Tools, Script) and labels the
   Claude Desktop config path with `config:`.
 - A `.mcp/` folder that isn't registered in Claude Desktop is now listed by

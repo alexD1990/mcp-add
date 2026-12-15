@@ -1,13 +1,14 @@
 # mcp-add
 
-Give any project folder its own MCP server in Claude Desktop, with one command.
+Give any project folder its own MCP server in Claude Desktop or Google Antigravity, with one command.
 
 ```sh
 cd ~/projects/my-repo
-mcp add
+mcp add                          # Claude Desktop
+mcp add --client antigravity     # Google Antigravity
 ```
 
-`mcp` writes a small Python MCP server into `.mcp/` in the folder and adds it to Claude Desktop. After you restart Claude, it can read the project, and if you allow it, edit files and make git commits. Nothing outside the folder is reachable.
+`mcp` writes a small Python MCP server into `.mcp/` in the folder and adds it to Claude Desktop, Antigravity or both. After you restart the app, it can read the project, and if you allow it, edit files and make git commits. Nothing outside the folder is reachable.
 
 ![mcp add](docs/add.gif)
 
@@ -19,13 +20,50 @@ curl -fsSL https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.sh |
 
 ![Install](docs/install.gif)
 
-The script downloads the latest release for your OS and CPU, checks its checksum, and puts `mcp` in `~/.local/bin`. On Windows, run it inside WSL. Claude Desktop on Windows is found automatically.
+The script downloads the latest release for your OS and CPU, checks its checksum, and puts `mcp` in `~/.local/bin`. It works on Linux, macOS and inside WSL. From WSL, Claude Desktop and Antigravity on the Windows side are found automatically. Without WSL, see [Windows](#windows) below.
 
 To choose a version or another install folder:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.sh | MCP_VERSION=v0.1.0 MCP_INSTALL_DIR=/usr/local/bin sh
 ```
+
+### Windows
+
+In **PowerShell**:
+
+```powershell
+irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex
+```
+
+In **Command Prompt** (cmd):
+
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex"
+```
+
+The script downloads the latest release for your CPU, checks its checksum, puts `mcp.exe` in `%LOCALAPPDATA%\Programs\mcp-add` and adds that folder to your user `PATH`. No administrator rights are needed. **Open a new terminal afterwards**, then check that it works:
+
+```powershell
+mcp version
+mcp status
+```
+
+`mcp add` needs Python 3.10 or newer. Install it from [python.org](https://www.python.org/downloads/windows/) and tick **Add python.exe to PATH** in the installer. (The `python` that opens the Microsoft Store doesn't count; the install script tells you if no Python is found.)
+
+To choose a version or another folder, set the same variables as for `install.sh` first:
+
+```powershell
+$env:MCP_VERSION = "v0.1.0"; $env:MCP_INSTALL_DIR = "C:\tools\mcp"
+irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex
+```
+
+```bat
+set MCP_VERSION=v0.1.0
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex"
+```
+
+To uninstall, delete `%LOCALAPPDATA%\Programs\mcp-add` and remove it from your user `PATH` (Settings → System → About → Advanced system settings → Environment Variables). Run `mcp remove` in your project folders first if you want their servers gone too.
 
 **Other ways to install**
 
@@ -34,7 +72,7 @@ curl -fsSL https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.sh |
 
 **Requirements**
 
-- Claude Desktop
+- Claude Desktop and/or Google Antigravity (2.0, IDE or CLI)
 - Python 3.10+ with the `mcp` package (version 1.x). If no Python on your machine has it, `mcp add` offers to install it with pip.
 
 ### Command name clash
@@ -103,11 +141,27 @@ Claude can never write inside `.git/`, and `git_commit` never pushes.
 
 If you run `mcp add` without `-w` on a folder whose server already has write tools, `mcp` warns you before making it read-only.
 
+### `mcp add --client`: Antigravity, or both
+
+`mcp add` adds the server to Claude Desktop unless you say otherwise. `--client` picks the app:
+
+```sh
+mcp add --client antigravity          # Google Antigravity only
+mcp add --client claude,antigravity   # both
+mcp add --client all                  # every supported app that is installed
+```
+
+Antigravity 2.0, the Antigravity IDE and the Antigravity CLI share one MCP config, `~/.gemini/config/mcp_config.json`, so one `mcp add` covers all three. If that file doesn't exist yet but Antigravity is installed (`~/.gemini/antigravity*` exists), `mcp` creates it. A config from before Antigravity 2.0 (`~/.gemini/antigravity/mcp_config.json`) is used when it's the only one.
+
+After adding, restart Antigravity, or reload the servers with `/mcp` in the Antigravity CLI.
+
+Both apps run the same `.mcp/server.py`, so the tools are the same in both. Running `mcp add -w` for one of them gives the other the write tools too.
+
 ### `mcp remove`: remove a server
 
 ![mcp remove](docs/remove.gif)
 
-Removes the folder's server from Claude Desktop and deletes its `.mcp/` folder. It shows what it will remove and asks first. If `.mcp/` holds files that `mcp` didn't create, they are kept.
+Removes the folder's server from every app that has it (Claude Desktop and Antigravity) and deletes its `.mcp/` folder. Use `--client` to only look in one of them. It shows what it will remove and asks first. If `.mcp/` holds files that `mcp` didn't create, they are kept.
 
 ```sh
 mcp remove
@@ -118,7 +172,7 @@ mcp remove ~/projects/other
 
 ![mcp status](docs/status.gif)
 
-Lists every server in Claude Desktop that `mcp add` created, and checks that each one still has its `server.py`. Other servers in your config, such as npx servers, are left out.
+Lists every server that `mcp add` created, in one table per app (Claude Desktop, Antigravity), and checks that each one still has its `server.py`. Apps that aren't installed are left out; `--client` shows just one. Other servers in your config, such as npx servers, are left out.
 
 The **Tools** column shows what each server can do, read from its `server.py`: `read`, `write` or `read/write`. A `+` means it has more tools, such as git or go:
 
@@ -150,8 +204,8 @@ Tools you add to `server.py` yourself are listed under `other`.
 
 `mcp status` flags two kinds of problems:
 
-- **script missing**: Claude Desktop still has the server, but its `.mcp/` folder has been deleted.
-- **not registered in Claude Desktop**: the folder you're in has `.mcp/server.py`, but Claude Desktop doesn't know about it. This happens if you deleted the server inside Claude.
+- **script missing**: an app still has the server, but its `.mcp/` folder has been deleted.
+- **not registered in …**: the folder you're in has `.mcp/server.py`, but no app knows about it. This happens if you deleted the server inside the app. It's listed under **This folder**.
 
 If it finds any, it lists exactly what it would remove and asks `Cleanup? [y/N]`. Answering no, or just pressing Enter, changes nothing.
 
@@ -161,8 +215,9 @@ If it finds any, it lists exactly what it would remove and asks `Cleanup? [y/N]`
 |---|---|---|
 | `-w`, `--write` | `add` | Add write, git and (with `go.mod`) Go tools |
 | `--name <name>` | `add`, `remove` | Server name (default: the folder name) |
+| `--client <list>` | all | `claude`, `antigravity`, both (`claude,antigravity`) or `all`. Default: `claude` for `add`, every installed app for `remove` and `status` |
 | `-v`, `--verbose` | `status` | List every tool under each server |
-| `--config-path <path>` | all | Use this `claude_desktop_config.json` instead of finding it |
+| `--config-path <path>` | all | Use this config file instead of finding it (`claude_desktop_config.json`, or `mcp_config.json` with `--client antigravity`). Needs a single client |
 | `-y`, `--yes` | all | Answer yes to every prompt |
 
 Put flags before the folder: `mcp add -w ~/projects/other`.
@@ -176,9 +231,9 @@ my-repo/
     └── config.json   a copy of the server entry
 ```
 
-It also adds an entry under `mcpServers` in `claude_desktop_config.json` and leaves everything else in that file as it was. Inside WSL, the entry starts the server through `wsl.exe`, so Claude Desktop on Windows can run it.
+It also adds an entry under `mcpServers` in `claude_desktop_config.json` and/or Antigravity's `mcp_config.json`, and leaves everything else in those files as it was. Both use the same entry: `{"command": "<python>", "args": ["<folder>/.mcp/server.py"]}`. Inside WSL, when the app's config is on the Windows side, the entry starts the server through `wsl.exe`, so the Windows app can run it.
 
-If `mcp add` can't find the Claude Desktop config, it asks for the path once and remembers it in `~/.mcp-add/config.json`.
+If `mcp add` can't find an app's config, it asks for the path once and remembers it, per app, in `~/.mcp-add/config.json`.
 
 Since `.mcp/` contains paths for your machine only, you'll usually want it in `.gitignore`.
 
@@ -191,7 +246,40 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-The workflow builds `mcp` for Linux, macOS and Windows (amd64 and arm64), and attaches the archives and `checksums.txt` to a new release. `install.sh` picks up the newest release.
+The workflow builds `mcp` for Linux, macOS and Windows (amd64 and arm64), and attaches the archives and `checksums.txt` to a new release. `install.sh` and `install.ps1` pick up the newest release.
+
+### Testing a pre-release
+
+Work that isn't ready goes on the `dev` branch. Tests run there on Linux, macOS and Windows, just like on `main`. To try a build on another machine without publishing it to everyone, tag it as a pre-release:
+
+```sh
+git push origin dev
+git tag v0.2.0-rc.1 dev
+git push origin v0.2.0-rc.1
+```
+
+A tag with a `-` in it (`-rc.1`, `-beta.2`) becomes a GitHub **pre-release**. GitHub never counts a pre-release as the latest release, so the normal install commands keep installing the last stable version. Only someone who asks for the tag gets it.
+
+Install it on the test machine with the scripts from the `dev` branch:
+
+```sh
+# Linux, macOS, WSL
+curl -fsSL https://raw.githubusercontent.com/alexD1990/mcp-add/dev/install.sh | MCP_VERSION=v0.2.0-rc.1 sh
+```
+
+```powershell
+# Windows PowerShell
+$env:MCP_VERSION = "v0.2.0-rc.1"
+irm https://raw.githubusercontent.com/alexD1990/mcp-add/dev/install.ps1 | iex
+```
+
+```bat
+:: Windows cmd
+set MCP_VERSION=v0.2.0-rc.1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/alexD1990/mcp-add/dev/install.ps1 | iex"
+```
+
+For the next try, tag `v0.2.0-rc.2`. When it's ready, merge `dev` into `main` and tag `v0.2.0`. To clean up, delete the pre-releases and their tags on GitHub.
 
 ## Development
 

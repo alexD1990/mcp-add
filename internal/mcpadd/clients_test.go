@@ -1,0 +1,290 @@
+package mcpadd
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// fakeHome points the home folder (and WSL's Windows homes) at an empty
+// temp dir, so no real client config is found.
+func fakeHome(t *testing.T) string {
+	t.Helper()
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("USERPROFILE", h)
+	old := wslUsersGlob
+	wslUsersGlob = filepath.Join(h, "no-wsl", "*")
+	t.Cleanup(func() { wslUsersGlob = old })
+	return h
+}
+
+func mkdir(t *testing.T, p string) {
+	t.Helper()
+	if err := os.MkdirAll(p, 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestParseClients(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+		all  bool
+		err  bool
+	}{
+		{"claude", "claude-desktop", false, false},
+		{"antigravity", "antigravity", false, false},
+		{"agy", "antigravity", false, false},
+		{"Claude, antigravity", "claude-desktop antigravity", false, false},
+		{"antigravity,claude,agy", "antigravity claude-desktop", false, false},
+		{"all", "claude-desktop antigravity", true, false},
+		{"cursor", "", false, true},
+		{" , ", "", false, true},
+	}
+	for _, c := range cases {
+		got, all, err := ParseClients(c.in)
+		if (err != nil) != c.err {
+			t.Errorf("%q: err = %v", c.in, err)
+			continue
+		}
+		var ids []string
+		for _, cl := range got {
+			ids = append(ids, cl.ID)
+		}
+		if strings.Join(ids, " ") != c.want || all != c.all {
+			t.Errorf("%q: got %v all=%v, want %q all=%v", c.in, ids, all, c.want, c.all)
+		}
+	}
+}
+
+func TestSelectedConfigPathNeedsOneClient(t *testing.T) {
+	if _, _, err := (Options{Client: "all", ConfigPath: "/x.json"}).selected(false); err == nil {
+		t.Error("--client all with --config-path: want error")
+	}
+	cs, all, err := (Options{ConfigPath: "/x.json"}).selected(true)
+	if err != nil || all || len(cs) != 1 || cs[0] != ClaudeDesktop {
+		t.Errorf("--config-path alone: got %v %v %v, want Claude Desktop", cs, all, err)
+	}
+}
+
+func TestAntigravityFind(t *testing.T) {
+	h := fakeHome(t)
+	shared := filepath.Join(h, ".gemini", "config", "mcp_config.json")
+	legacy := filepath.Join(h, ".gemini", "antigravity", "mcp_config.json")
+
+	if p, ok := Antigravity.Find(); ok {
+		t.Fatalf("not installed: found %s", p)
+	}
+
+	// Installed but no config yet: create the shared one.
+	mkdir(t, filepath.Join(h, ".gemini", "antigravity-ide"))
+	if p, ok := Antigravity.Find(); !ok || p != shared {
+		t.Errorf("installed: got %q %v, want %s", p, ok, shared)
+	}
+
+	// Only the pre-2.0 file exists: use it.
+	mkdir(t, filepath.Dir(legacy))
+	writeFile(t, legacy, `{"mcpServers":{}}`)
+	if p, _ := Antigravity.Find(); p != legacy {
+		t.Errorf("legacy: got %q, want %s", p, legacy)
+	}
+
+	// The shared file wins.
+	mkdir(t, filepath.Dir(shared))
+	writeFile(t, shared, `{"mcpServers":{}}`)
+	if p, _ := Antigravity.Find(); p != shared {
+		t.Errorf("shared: got %q, want %s", p, shared)
+	}
+
+	// Claude Desktop never creates its config.
+	if p, ok := ClaudeDesktop.Find(); ok {
+		t.Errorf("Claude Desktop found at %s", p)
+	}
+}
+
+func TestSaveConfigPathKeepsOtherClients(t *testing.T) {
+	h := fakeHome(t)
+	settings := filepath.Join(h, ".mcp-add", "config.json")
+	mkdir(t, filepath.Dir(settings))
+	writeFile(t, settings, `{"config_path":"/old/claude.json","other":1}`)
+
+	if err := saveConfigPath(Antigravity.ID, "/ag/mcp_config.json"); err != nil {
+		t.Fatal(err)
+	}
+	got := readJSON(t, settings)
+	paths := got["config_path"].(map[string]any)
+	if paths["claude-desktop"] != "/old/claude.json" || paths["antigravity"] != "/ag/mcp_config.json" || got["other"] == nil {
+		t.Errorf("settings: %v", got)
+	}
+	if p, ok := savedConfigPath(ClaudeDesktop.ID); !ok || p != "/old/claude.json" {
+		t.Errorf("claude path: %q %v", p, ok)
+	}
+	if p, ok := savedConfigPath(Antigravity.ID); !ok || p != "/ag/mcp_config.json" {
+		t.Errorf("antigravity path: %q %v", p, ok)
+	}
+}
+
+func TestOldStringSettingIsClaudeOnly(t *testing.T) {
+	h := fakeHome(t)
+	settings := filepath.Join(h, ".mcp-add", "config.json")
+	mkdir(t, filepath.Dir(settings))
+	writeFile(t, settings, `{"config_path":"/old/claude.json"}`)
+	if _, ok := savedConfigPath(Antigravity.ID); ok {
+		t.Error("old string setting was used for Antigravity")
+	}
+}
+
+// twoClients: Claude Desktop and Antigravity both installed in a fake home,
+// with repo registered in both. Antigravity also has a stale entry.
+func twoClients(t *testing.T) (repo, claude, ag string) {
+	t.Helper()
+	h := fakeHome(t)
+	repo = filepath.Join(h, "repo")
+	mkdir(t, filepath.Join(repo, ".mcp"))
+	py := filepath.Join(repo, ".mcp", "server.py")
+	writeFile(t, py, ServerPy(repo, "repo", Template{}))
+
+	claude = filepath.Join(h, ".config", "Claude", "claude_desktop_config.json")
+	ag = filepath.Join(h, ".gemini", "config", "mcp_config.json")
+	mkdir(t, filepath.Dir(claude))
+	mkdir(t, filepath.Dir(ag))
+	write := func(path string, servers map[string]any) {
+		data, _ := json.Marshal(map[string]any{"mcpServers": servers})
+		writeFile(t, path, string(data))
+	}
+	write(claude, map[string]any{
+		"repo": map[string]any{"command": "python", "args": []string{py}},
+	})
+	write(ag, map[string]any{
+		"repo":   map[string]any{"command": "python", "args": []string{py}},
+		"gone":   map[string]any{"command": "python", "args": []string{filepath.Join(h, "deleted", ".mcp", "server.py")}},
+		"remote": map[string]any{"serverUrl": "https://example.com/mcp/"},
+	})
+	return repo, claude, ag
+}
+
+func TestStatusAcrossClients(t *testing.T) {
+	repo, _, ag := twoClients(t)
+	var out strings.Builder
+	if err := Status(Options{Dir: repo}, NewUI(strings.NewReader("y\n"), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	s := out.String()
+	for _, want := range []string{"Claude Desktop  config:", "Antigravity  config:", "gone from Antigravity", "Cleaned up", "reload with /mcp"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("output missing %q:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "This folder") {
+		t.Errorf("registered folder shown as orphan:\n%s", s)
+	}
+	servers := readJSON(t, ag)["mcpServers"].(map[string]any)
+	if servers["gone"] != nil || servers["repo"] == nil || servers["remote"] == nil {
+		t.Errorf("antigravity after cleanup: %v", servers)
+	}
+}
+
+func TestStatusOrphanNamesAllClients(t *testing.T) {
+	repo, claude, ag := twoClients(t)
+	for _, p := range []string{claude, ag} {
+		writeFile(t, p, `{"mcpServers":{}}`)
+	}
+	var out strings.Builder
+	if err := Status(Options{Dir: repo}, NewUI(strings.NewReader("n\n"), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "not registered in Claude Desktop or Antigravity") {
+		t.Errorf("orphan message:\n%s", out.String())
+	}
+}
+
+func TestStatusOnlyOneClient(t *testing.T) {
+	repo, _, _ := twoClients(t)
+	var out strings.Builder
+	if err := Status(Options{Dir: repo, Client: "claude"}, NewUI(strings.NewReader(""), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "Antigravity") {
+		t.Errorf("--client claude showed Antigravity:\n%s", out.String())
+	}
+}
+
+func TestRemoveFromAllClients(t *testing.T) {
+	repo, claude, ag := twoClients(t)
+	var out strings.Builder
+	if err := Remove(Options{Dir: repo}, NewUI(strings.NewReader("y\n"), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"repo from Claude Desktop", "repo from Antigravity"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output missing %q:\n%s", want, out.String())
+		}
+	}
+	if readJSON(t, claude)["mcpServers"].(map[string]any)["repo"] != nil {
+		t.Error("repo still in Claude Desktop")
+	}
+	s := readJSON(t, ag)["mcpServers"].(map[string]any)
+	if s["repo"] != nil || s["gone"] == nil || s["remote"] == nil {
+		t.Errorf("antigravity after remove: %v", s)
+	}
+}
+
+func TestRemoveOneClientKeepsScriptUsedByOther(t *testing.T) {
+	repo, claude, ag := twoClients(t)
+	var out strings.Builder
+	if err := Remove(Options{Dir: repo, Client: "antigravity"}, NewUI(strings.NewReader("y\n"), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), ".mcp/ is kept: Claude Desktop still uses it.") {
+		t.Errorf("output:\n%s", out.String())
+	}
+	if !fileExists(filepath.Join(repo, ".mcp", "server.py")) {
+		t.Error(".mcp/server.py deleted while Claude Desktop still uses it")
+	}
+	if readJSON(t, ag)["mcpServers"].(map[string]any)["repo"] != nil {
+		t.Error("repo still in Antigravity")
+	}
+	if readJSON(t, claude)["mcpServers"].(map[string]any)["repo"] == nil {
+		t.Error("repo removed from Claude Desktop")
+	}
+}
+
+func TestAddTargets(t *testing.T) {
+	_, claude, ag := twoClients(t)
+	u := testUI("")
+
+	ts, err := u.addTargets(Options{})
+	if err != nil || len(ts) != 1 || ts[0].c != ClaudeDesktop || ts[0].path != claude {
+		t.Errorf("default: %v %v", ts, err)
+	}
+	ts, err = u.addTargets(Options{Client: "antigravity"})
+	if err != nil || len(ts) != 1 || ts[0].path != ag {
+		t.Errorf("antigravity: %v %v", ts, err)
+	}
+	ts, err = u.addTargets(Options{Client: "all"})
+	if err != nil || len(ts) != 2 {
+		t.Errorf("all: %v %v", ts, err)
+	}
+}
+
+func TestAddTargetsAllNeedsAClient(t *testing.T) {
+	fakeHome(t)
+	if _, err := testUI("").addTargets(Options{Client: "all"}); err == nil {
+		t.Error("want error when no client is installed")
+	}
+}
+
+func TestServerEntryIsTheSameForBothClients(t *testing.T) {
+	// Antigravity reads the same {"command", "args"} shape as Claude
+	// Desktop, so status and remove recognise its entries.
+	e := serverEntry("/usr/bin/python3", "/r/.mcp/server.py", "/home/me/.gemini/config/mcp_config.json")
+	data, _ := json.Marshal(e)
+	var back any
+	_ = json.Unmarshal(data, &back)
+	if p, ok := ScriptPath(back); !ok || p != "/r/.mcp/server.py" {
+		t.Errorf("ScriptPath(%s) = %q %v", data, p, ok)
+	}
+}

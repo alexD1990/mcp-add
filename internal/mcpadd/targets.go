@@ -1,0 +1,99 @@
+package mcpadd
+
+import (
+	"errors"
+	"strings"
+)
+
+// target is one client config that a command reads or writes.
+type target struct {
+	c    *Client
+	path string
+}
+
+// selected returns the clients named by --client. With no --client it gives
+// Claude Desktop, or every client when defaultAll is set (and no
+// --config-path, which always means one client).
+func (o Options) selected(defaultAll bool) (clients []*Client, all bool, err error) {
+	if strings.TrimSpace(o.Client) != "" {
+		clients, all, err = ParseClients(o.Client)
+	} else if defaultAll && o.ConfigPath == "" {
+		clients, all = Clients, true
+	} else {
+		clients = []*Client{ClaudeDesktop}
+	}
+	if err == nil && o.ConfigPath != "" && len(clients) != 1 {
+		err = errors.New("--config-path needs exactly one --client")
+	}
+	return clients, all, err
+}
+
+// detected returns a target for each client whose config is found.
+func detected(clients []*Client) []target {
+	var out []target
+	for _, c := range clients {
+		if p, err := configPath(c, ""); err == nil {
+			out = append(out, target{c, p})
+		}
+	}
+	return out
+}
+
+func errNoClient(clients []*Client) error {
+	names := make([]string, len(clients))
+	for i, c := range clients {
+		names[i] = c.Name
+	}
+	return errors.New("no config found for " + strings.Join(names, " or ") + ". Use --client and --config-path")
+}
+
+// addTargets returns the configs `mcp add` writes to. Without --client that
+// is Claude Desktop; with --client all, every client that is installed. A
+// client named explicitly but not found is asked for.
+func (u *UI) addTargets(opts Options) ([]target, error) {
+	clients, all, err := opts.selected(false)
+	if err != nil {
+		return nil, err
+	}
+	if all {
+		ts := detected(clients)
+		if len(ts) == 0 {
+			return nil, errNoClient(clients)
+		}
+		return ts, nil
+	}
+	var ts []target
+	for _, c := range clients {
+		p, err := u.ResolveConfigPath(c, opts.ConfigPath)
+		if err != nil {
+			return nil, err
+		}
+		ts = append(ts, target{c, p})
+	}
+	return ts, nil
+}
+
+// manageTargets returns the configs `mcp remove` and `mcp status` look at:
+// by default every client that is installed, never prompting.
+func manageTargets(opts Options) ([]target, error) {
+	clients, all, err := opts.selected(true)
+	if err != nil {
+		return nil, err
+	}
+	if all {
+		ts := detected(clients)
+		if len(ts) == 0 {
+			return nil, errNoClient(clients)
+		}
+		return ts, nil
+	}
+	var ts []target
+	for _, c := range clients {
+		p, err := configPath(c, opts.ConfigPath)
+		if err != nil {
+			return nil, err
+		}
+		ts = append(ts, target{c, p})
+	}
+	return ts, nil
+}

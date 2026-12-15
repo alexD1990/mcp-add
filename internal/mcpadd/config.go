@@ -13,10 +13,10 @@ import (
 // ErrAborted means the user declined a prompt. Callers should exit 0.
 var ErrAborted = errors.New("aborted")
 
-// RegisterServer merges entry under name into the Claude Desktop config at
+// RegisterServer merges entry under name into client c's config at
 // configPath, keeping everything else in the file. Asks before replacing an
 // existing entry.
-func (u *UI) RegisterServer(configPath, name string, entry map[string]any) error {
+func (u *UI) RegisterServer(c *Client, configPath, name string, entry map[string]any) error {
 	cfg, err := readConfig(configPath)
 	if err != nil {
 		return err
@@ -32,7 +32,7 @@ func (u *UI) RegisterServer(configPath, name string, entry map[string]any) error
 	}
 
 	if _, exists := servers[name]; exists {
-		u.Warnf("'%s' is already configured in Claude Desktop.", name)
+		u.Warnf("'%s' is already configured in %s.", name, c.Name)
 		if !u.Confirm("Overwrite it?", false) {
 			return ErrAborted
 		}
@@ -43,7 +43,7 @@ func (u *UI) RegisterServer(configPath, name string, entry map[string]any) error
 	return writeJSONAtomic(configPath, cfg)
 }
 
-// readConfig parses the Claude Desktop config. A missing or empty file gives an empty map.
+// readConfig parses a JSON config file. A missing or empty file gives an empty map.
 func readConfig(path string) (map[string]any, error) {
 	cfg := map[string]any{}
 	data, err := os.ReadFile(path)
@@ -65,7 +65,7 @@ func readConfig(path string) (map[string]any, error) {
 }
 
 // writeJSONAtomic writes v as indented JSON via a temp file + rename, so a
-// crash never leaves a half-written Claude config. Keeps existing file mode
+// crash never leaves a half-written client config. Keeps existing file mode
 // and writes through symlinks.
 func writeJSONAtomic(path string, v any) error {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {

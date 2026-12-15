@@ -8,10 +8,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"unicode/utf8"
 )
 
-// entryRef is one server entry in the Claude Desktop config.
+// entryRef is one server entry in a client config.
 type entryRef struct {
 	name   string
 	script string
@@ -151,52 +150,99 @@ func localName(dir string) string {
 
 // ── mcp remove ────────────────────────────────────────────────────────────────
 
-// Remove unregisters the server for dir from Claude Desktop and deletes
-// dir/.mcp. Entries are matched by script path; --name also matches by name.
+// otherUsers names the installed apps outside targets whose config runs
+// serverPy.
+func otherUsers(targets []target, serverPy string) []string {
+	in := map[*Client]bool{}
+	for _, t := range targets {
+		in[t.c] = true
+	}
+	var names []string
+	for _, t := range detected(Clients) {
+		if in[t.c] {
+			continue
+		}
+		refs, err := ourServers(t.path)
+		if err != nil {
+			continue
+		}
+		for _, r := range refs {
+			if samePath(r.script, serverPy) {
+				names = append(names, t.c.Name)
+				break
+			}
+		}
+	}
+	return names
+}
+
+// Remove unregisters the server for dir from every client that has it
+// (Claude Desktop, Antigravity) and deletes dir/.mcp. Entries are matched
+// by script path; --name also matches by name.
 func Remove(opts Options, u *UI) error {
 	dir, err := resolveDir(opts.Dir)
 	if err != nil {
 		return err
 	}
-	cfgPath, err := configPath(opts.ConfigPath)
+	targets, err := manageTargets(opts)
 	if err != nil {
 		return err
 	}
 	serverPy := filepath.Join(dir, ".mcp", "server.py")
 
-	cfg, err := readConfig(cfgPath)
-	if err != nil {
-		return err
+	type found struct {
+		t    target
+		hits []entryRef
 	}
-	servers, _ := cfg[rootKey].(map[string]any)
-	var hits []entryRef
-	for name, e := range servers {
-		script, ours := ScriptPath(e)
-		if (ours && samePath(script, serverPy)) || (opts.Name != "" && name == opts.Name) {
-			hits = append(hits, entryRef{name, script})
+	var finds []found
+	for _, t := range targets {
+		cfg, err := readConfig(t.path)
+		if err != nil {
+			return err
+		}
+		servers, _ := cfg[rootKey].(map[string]any)
+		var hits []entryRef
+		for name, e := range servers {
+			script, ours := ScriptPath(e)
+			if (ours && samePath(script, serverPy)) || (opts.Name != "" && name == opts.Name) {
+				hits = append(hits, entryRef{name, script})
+			}
+		}
+		sort.Slice(hits, func(i, j int) bool { return hits[i].name < hits[j].name })
+		if len(hits) > 0 {
+			finds = append(finds, found{t, hits})
 		}
 	}
-	sort.Slice(hits, func(i, j int) bool { return hits[i].name < hits[j].name })
-	local := dirExists(filepath.Join(dir, ".mcp"))
+	// Apps left out by --client that still run this folder's server keep
+	// it: then only the entries go, not .mcp/.
+	users := otherUsers(targets, serverPy)
+	local := dirExists(filepath.Join(dir, ".mcp")) && len(users) == 0
 
-	if len(hits) == 0 && !local {
+	if len(finds) == 0 && !local {
 		u.Printf("Nothing to remove for %s\n", dir)
 		return nil
 	}
 
 	u.Printf("\n%s\n", u.Bold("This will remove:"))
-	for _, h := range hits {
-		u.Printf("  - %s from Claude Desktop\n", u.Bold(h.name))
+	for _, f := range finds {
+		for _, h := range f.hits {
+			u.Printf("  - %s from %s\n", u.Bold(h.name), f.t.c.Name)
+		}
 	}
 	if local {
 		u.Printf("  - %s\n", slashDir(filepath.Join(dir, ".mcp")))
+	}
+	if len(users) > 0 {
+		u.Printf("  %s\n", u.Dim(".mcp/ is kept: "+strings.Join(users, " and ")+" still uses it."))
 	}
 	if !u.Confirm("Remove?", false) {
 		return ErrAborted
 	}
 
-	if err := removeEntries(cfgPath, hits); err != nil {
-		return err
+	for _, f := range finds {
+		if err := removeEntries(f.t.path, f.hits); err != nil {
+			return err
+		}
 	}
 	if local {
 		gone, err := removeLocal(dir)
@@ -208,197 +254,8 @@ func Remove(opts Options, u *UI) error {
 		}
 	}
 	u.Printf("\n%s Removed.\n", u.Green("✓"))
-	if len(hits) > 0 {
-		u.Printf("  Restart Claude Desktop to drop the server.\n")
-	}
-	return nil
-}
-
-// ── mcp status ────────────────────────────────────────────────────────────────
-
-// scriptTools reads a server.py and returns its tools by group, or nil if
-// the file can't be read.
-func scriptTools(path string) []ToolGroup {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	return GroupTools(ParseTools(string(data)))
-}
-
-// padRight pads s with spaces to width w (counted in runes).
-func padRight(s string, w int) string {
-	return s + strings.Repeat(" ", max(0, w-utf8.RuneCountInString(s)))
-}
-
-// wrapList joins items with ", " into lines no wider than width, breaking
-// only between items. An item longer than width gets a line of its own.
-func wrapList(items []string, width int) []string {
-	var lines []string
-	cur := ""
-	for i, it := range items {
-		if i < len(items)-1 {
-			it += ","
-		}
-		switch {
-		case cur == "":
-			cur = it
-		case utf8.RuneCountInString(cur)+1+utf8.RuneCountInString(it) <= width:
-			cur += " " + it
-		default:
-			lines = append(lines, cur)
-			cur = it
-		}
-	}
-	if cur != "" {
-		lines = append(lines, cur)
-	}
-	return lines
-}
-
-// Status lists the servers made by mcp add / apm add in Claude Desktop and
-// flags those out of sync: registered but the script is gone, or a local
-// .mcp/server.py in dir that Claude doesn't know about. Offers to clean up.
-func Status(opts Options, u *UI) error {
-	dir, err := resolveDir(opts.Dir)
-	if err != nil {
-		return err
-	}
-	cfgPath, err := configPath(opts.ConfigPath)
-	if err != nil {
-		return err
-	}
-	refs, err := ourServers(cfgPath)
-	if err != nil {
-		return err
-	}
-	localPy := filepath.Join(dir, ".mcp", "server.py")
-
-	// One row per server in Claude Desktop, plus this folder's .mcp/ if
-	// Claude doesn't know about it.
-	type row struct {
-		name, path, problem string
-		groups              []ToolGroup
-		missing             bool // script gone: no tools to show
-	}
-	var rows []row
-	var stale []entryRef
-	localRegistered := false
-	for _, r := range refs {
-		if samePath(r.script, localPy) {
-			localRegistered = true
-		}
-		if fileExists(r.script) {
-			rows = append(rows, row{name: r.name, path: r.script, groups: scriptTools(r.script)})
-			continue
-		}
-		stale = append(stale, r)
-		rows = append(rows, row{name: r.name, path: r.script, problem: "script missing", missing: true})
-	}
-	orphan := fileExists(localPy) && !localRegistered
-	if orphan {
-		rows = append(rows, row{name: localName(dir), path: localPy, problem: "not registered in Claude Desktop", groups: scriptTools(localPy)})
-	}
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].name < rows[j].name })
-
-	u.Printf("\n%s  %s\n", u.Bold("Claude Desktop"), u.Dim("config: "+cfgPath))
-	if len(rows) == 0 {
-		u.Printf("\n  %s\n", u.Dim("(no servers from mcp add)"))
-	} else {
-		modes := make([]string, len(rows))
-		nameW, modeW := len("Server"), len("Tools")
-		var extra []string // groups behind "+", for the legend
-		seen := map[string]bool{}
-		for i, r := range rows {
-			modes[i] = "-"
-			if !r.missing {
-				modes[i] = ServerMode(r.groups)
-			}
-			nameW = max(nameW, utf8.RuneCountInString(r.name))
-			modeW = max(modeW, utf8.RuneCountInString(modes[i]))
-			for _, g := range r.groups {
-				if g.Name != "read" && g.Name != "write" && !seen[g.Name] {
-					seen[g.Name] = true
-					extra = append(extra, g.Name)
-				}
-			}
-		}
-		groupW, pathW := 0, 0
-		for _, r := range rows {
-			pathW = max(pathW, utf8.RuneCountInString(r.path))
-			for _, g := range r.groups {
-				groupW = max(groupW, len(g.Name))
-			}
-		}
-		// -v: a line between servers, as wide as the table. Tool lists are
-		// wrapped so they end where the line ends.
-		sepW := 2 + nameW + 2 + modeW + 2 + pathW
-		sep := u.Dim(strings.Repeat("─", sepW))
-		toolIndent := strings.Repeat(" ", 6+groupW+2)
-		toolW := max(20, 2+sepW-len(toolIndent))
-
-		u.Printf("\n    %s  %s  %s\n", u.Dim(padRight("Server", nameW)), u.Dim(padRight("Tools", modeW)), u.Dim("Script"))
-		for i, r := range rows {
-			if opts.Verbose && i > 0 {
-				u.Printf("  %s\n", sep)
-			}
-			mark := u.Green("✓")
-			if r.problem != "" {
-				mark = u.Red("✗")
-			}
-			u.Printf("  %s %s  %s  %s", mark, padRight(r.name, nameW), padRight(modes[i], modeW), u.Dim(r.path))
-			if r.problem != "" {
-				u.Printf("  %s", u.Yellow(r.problem))
-			}
-			u.Printf("\n")
-			if opts.Verbose {
-				for _, g := range r.groups {
-					for j, line := range wrapList(g.Tools, toolW) {
-						if j == 0 {
-							u.Printf("      %s  %s\n", u.Dim(padRight(g.Name, groupW)), line)
-						} else {
-							u.Printf("%s%s\n", toolIndent, line)
-						}
-					}
-				}
-			}
-		}
-		if len(extra) > 0 && !opts.Verbose {
-			u.Printf("\n  %s\n", u.Dim("+ = more tools ("+strings.Join(extra, ", ")+"). Run mcp status -v to see them."))
-		}
-	}
-
-	if len(stale) == 0 && !orphan {
-		u.Printf("\n%s All in sync.\n", u.Green("✓"))
-		return nil
-	}
-
-	u.Printf("\n%s\n", u.Bold("Cleanup will remove:"))
-	for _, s := range stale {
-		u.Printf("  - %s from Claude Desktop\n", u.Bold(s.name))
-	}
-	if orphan {
-		u.Printf("  - %s\n", slashDir(filepath.Join(dir, ".mcp")))
-	}
-	if !u.Confirm("Cleanup?", false) {
-		return nil // just looking is fine; not an abort
-	}
-
-	if err := removeEntries(cfgPath, stale); err != nil {
-		return err
-	}
-	if orphan {
-		gone, err := removeLocal(dir)
-		if err != nil {
-			return err
-		}
-		if !gone {
-			u.Warnf(".mcp/ still has other files in it, so it was kept.")
-		}
-	}
-	u.Printf("\n%s Cleaned up.\n", u.Green("✓"))
-	if len(stale) > 0 {
-		u.Printf("  Restart Claude Desktop to drop the removed servers.\n")
+	for _, f := range finds {
+		u.Printf("  %s to drop the server.\n", f.t.c.Reload)
 	}
 	return nil
 }
