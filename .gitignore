@@ -5,3 +5,6 @@
 
 # local MCP server made by `mcp add` (machine-specific paths)
 .mcp/
+
+# private notes and ideas, not part of the repo
+docs/ideas/
