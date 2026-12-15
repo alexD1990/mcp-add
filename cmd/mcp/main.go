@@ -17,8 +17,8 @@ var version = "dev" // set with -ldflags "-X main.version=..."
 const usage = `mcp — set up local MCP servers for Claude Desktop and Antigravity, and keep them in sync
 
 Usage:
-  mcp add [flags] [dir]      Create dir/.mcp/server.py and add it to Claude Desktop
-                             (or the clients given with --client)
+  mcp add [flags] [dir]      Create dir/.mcp/server.py and add it to the installed
+                             apps (asks which when there are several)
   mcp remove [flags] [dir]   Remove dir's server from every client and delete dir/.mcp
   mcp status [flags] [dir]   List servers and their tools, offer to clean up
 
@@ -30,7 +30,8 @@ add:
                          (git_status, git_diff, git_log, git_commit), plus
                          go_build and go_test when the folder has a go.mod
   --name string          Server name in the client (default: directory name)
-  --client string        Where to add it (default: claude):
+  --client string        Where to add it, without asking (default: the
+                         installed apps; asks when there are several):
                            claude                Claude Desktop
                            antigravity           Google Antigravity (2.0, IDE and CLI)
                            claude,antigravity    both

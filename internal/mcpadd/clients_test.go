@@ -312,9 +312,9 @@ func TestAddTargets(t *testing.T) {
 	_, claude, ag := twoClients(t)
 	u := testUI("")
 
-	ts, err := u.addTargets(Options{})
+	ts, err := u.addTargets(Options{Client: "claude"})
 	if err != nil || len(ts) != 1 || ts[0].c != ClaudeDesktop || ts[0].path != claude {
-		t.Errorf("default: %v %v", ts, err)
+		t.Errorf("claude: %v %v", ts, err)
 	}
 	ts, err = u.addTargets(Options{Client: "antigravity"})
 	if err != nil || len(ts) != 1 || ts[0].path != ag {
@@ -323,6 +323,70 @@ func TestAddTargets(t *testing.T) {
 	ts, err = u.addTargets(Options{Client: "all"})
 	if err != nil || len(ts) != 2 {
 		t.Errorf("all: %v %v", ts, err)
+	}
+}
+
+func TestAddTargetsAsksWhenBothAreInstalled(t *testing.T) {
+	_, claude, ag := twoClients(t)
+	cases := []struct {
+		input string
+		yes   bool
+		want  []string
+	}{
+		{"", false, []string{claude, ag}}, // Enter / EOF: both
+		{"1\n", false, []string{claude, ag}},
+		{"2\n", false, []string{claude}},
+		{"3\n", false, []string{ag}},
+		{"9\nx\n3\n", false, []string{ag}}, // bad answers are asked again
+		{"", true, []string{claude, ag}},   // --yes: both
+	}
+	for _, c := range cases {
+		var out strings.Builder
+		u := NewUI(strings.NewReader(c.input), &out, c.yes)
+		ts, err := u.addTargets(Options{})
+		if err != nil {
+			t.Fatalf("%q: %v", c.input, err)
+		}
+		var got []string
+		for _, tg := range ts {
+			got = append(got, tg.path)
+		}
+		if strings.Join(got, "|") != strings.Join(c.want, "|") {
+			t.Errorf("%q: got %v, want %v", c.input, got, c.want)
+		}
+		if !strings.Contains(out.String(), "Found Claude Desktop and Antigravity") || !strings.Contains(out.String(), "1) Both") {
+			t.Errorf("%q: prompt:\n%s", c.input, out.String())
+		}
+	}
+}
+
+func TestAddTargetsUsesTheOnlyApp(t *testing.T) {
+	h := fakeHome(t)
+	mkdir(t, filepath.Join(h, ".gemini", "config"))
+	var out strings.Builder
+	ts, err := NewUI(strings.NewReader(""), &out, false).addTargets(Options{})
+	if err != nil || len(ts) != 1 || ts[0].c != Antigravity {
+		t.Fatalf("got %v %v", ts, err)
+	}
+	if !strings.Contains(out.String(), "Adding to Antigravity (the only supported app found)") {
+		t.Errorf("output:\n%s", out.String())
+	}
+}
+
+func TestAddRefusesBroadFolders(t *testing.T) {
+	h := fakeHome(t)
+	for dir, want := range map[string]string{
+		h:               "your home folder",
+		filepath.Dir(h): "every user's home folder",
+		filepath.VolumeName(h) + string(filepath.Separator): "the root of a drive",
+	} {
+		err := Run(Options{Dir: dir}, testUI("y\n"))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %q", dir, err, want)
+		}
+	}
+	if dirExists(filepath.Join(h, ".mcp")) {
+		t.Error(".mcp/ created in the home folder")
 	}
 }
 

@@ -29,6 +29,10 @@ All notable changes to `mcp` are listed here. The format follows
   `claude_desktop_config.json` yet, `mcp` creates it, instead of asking you
   to open Settings → Developer → Edit Config first.
 - A clearer error when no supported app is found.
+- `mcp add` without `--client` uses the apps you have installed: the only
+  one, or, with both, it asks which (Enter or `-y` means both).
+- `mcp add` refuses to run in your home folder, the folder holding all home
+  folders, or a drive root, since the server could read everything there.
 - `mcp status` shows what each server can do in a new **Tools** column:
   `read`, `write` or `read/write`, with `+` when it has more tools (git, go, …).
   A note under the list says which groups the `+` stands for.

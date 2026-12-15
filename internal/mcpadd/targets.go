@@ -53,10 +53,35 @@ func errNoClient(clients []*Client) error {
 		"  Or point to its config file with --client and --config-path")
 }
 
-// addTargets returns the configs `mcp add` writes to. Without --client that
-// is Claude Desktop; with --client all, every client that is installed. A
-// client named explicitly but not found is asked for.
+// addTargets returns the configs `mcp add` writes to. Without --client it
+// uses the apps that are installed: the only one, or, when there are more,
+// the ones the user picks (all of them by default). With --client all, every
+// installed app. A client named explicitly but not found is asked for.
 func (u *UI) addTargets(opts Options) ([]target, error) {
+	if strings.TrimSpace(opts.Client) == "" && opts.ConfigPath == "" {
+		found := detected(Clients)
+		switch len(found) {
+		case 0:
+			return nil, errNoClient(Clients)
+		case 1:
+			u.Printf("  Adding to %s (the only supported app found).\n", found[0].c.Name)
+			return found, nil
+		}
+		names := make([]string, len(found))
+		for i, t := range found {
+			names[i] = t.c.Name
+		}
+		all := "All of them"
+		if len(found) == 2 {
+			all = "Both"
+		}
+		choice := u.Choose("Found "+strings.Join(names, " and ")+". Add the server to:", append([]string{all}, names...), 0)
+		if choice == 0 {
+			return found, nil
+		}
+		return []target{found[choice-1]}, nil
+	}
+
 	clients, all, err := opts.selected(false)
 	if err != nil {
 		return nil, err

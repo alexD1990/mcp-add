@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -29,12 +30,52 @@ func serverEntry(python, serverPy, configPath string) map[string]any {
 	return map[string]any{"command": python, "args": []string{serverPy}}
 }
 
+// sameDir compares folder paths, ignoring case where the file system does.
+func sameDir(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || strings.HasPrefix(a, "/mnt/") {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+// tooBroad says why dir is no place for a server, or "" if it's fine. A
+// server can read everything under its folder, so a drive root, a home
+// folder or the folder holding all home folders would expose far too much.
+func tooBroad(dir string) string {
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	dir = filepath.Clean(dir)
+	if filepath.Dir(dir) == dir {
+		return "the root of a drive"
+	}
+	for _, h := range searchHomes() {
+		if r, err := filepath.EvalSymlinks(h); err == nil {
+			h = r
+		}
+		switch {
+		case sameDir(dir, h):
+			return "your home folder"
+		case sameDir(dir, filepath.Dir(h)):
+			return "the folder with every user's home folder"
+		}
+	}
+	return ""
+}
+
 // Run scaffolds .mcp/server.py + .mcp/config.json in Dir and registers the
 // server in the selected clients (Claude Desktop by default).
 func Run(opts Options, u *UI) error {
 	dir, err := resolveDir(opts.Dir)
 	if err != nil {
 		return err
+	}
+
+	if why := tooBroad(dir); why != "" {
+		return fmt.Errorf("%s is %s. A server there could read everything in it.\n"+
+			"  Go to a project folder and run mcp add there, e.g.:\n"+
+			"    mkdir my-project && cd my-project && mcp add", dir, why)
 	}
 
 	name := strings.TrimSpace(opts.Name)

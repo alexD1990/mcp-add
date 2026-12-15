@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -65,6 +66,31 @@ func (u *UI) readLine(prompt string) (line string, ok bool) {
 		return "", false
 	}
 	return strings.TrimSpace(s), true
+}
+
+// Choose asks the user to pick one of options by number and returns its
+// index. Empty input, EOF and --yes give def.
+func (u *UI) Choose(question string, options []string, def int) int {
+	u.Printf("\n%s\n", question)
+	for i, o := range options {
+		mark := ""
+		if i == def {
+			mark = u.Dim(" (default)")
+		}
+		u.Printf("  %d) %s%s\n", i+1, o, mark)
+	}
+	if u.Yes {
+		return def
+	}
+	for {
+		ans, ok := u.readLine(fmt.Sprintf("Choice [%d]: ", def+1))
+		if !ok || ans == "" {
+			return def
+		}
+		if n, err := strconv.Atoi(ans); err == nil && n >= 1 && n <= len(options) {
+			return n - 1
+		}
+	}
 }
 
 // Confirm asks a yes/no question. Empty input or EOF gives defaultYes.

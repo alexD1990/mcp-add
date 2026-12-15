@@ -4,11 +4,10 @@ Give any project folder its own MCP server in Claude Desktop or Google Antigravi
 
 ```sh
 cd ~/projects/my-repo
-mcp add                          # Claude Desktop
-mcp add --client antigravity     # Google Antigravity
+mcp add
 ```
 
-`mcp` writes a small Python MCP server into `.mcp/` in the folder and adds it to Claude Desktop, Antigravity or both. After you restart the app, it can read the project, and if you allow it, edit files and make git commits. Nothing outside the folder is reachable.
+`mcp` writes a small Python MCP server into `.mcp/` in the folder and adds it to Claude Desktop, Antigravity or both: whichever you have installed. After you restart the app, it can read the project, and if you allow it, edit files and make git commits. Nothing outside the folder is reachable.
 
 ![mcp add](docs/add.gif)
 
@@ -126,7 +125,21 @@ mcp add --name my-name     # pick another server name
 mcp add ~/projects/other   # set up another folder without cd-ing there
 ```
 
-The server gets three tools: `read_file`, `list_directory` and `search_content`. Restart Claude Desktop afterwards to load it.
+The server gets three tools: `read_file`, `list_directory` and `search_content`. Restart the app afterwards to load it.
+
+`mcp add` finds out which apps you have. With only one, it uses that one. With both Claude Desktop and Antigravity, it asks:
+
+```
+Found Claude Desktop and Antigravity. Add the server to:
+  1) Both (default)
+  2) Claude Desktop
+  3) Antigravity
+Choice [1]:
+```
+
+Press Enter for both. With `-y`, it picks both without asking. To choose up front, use [`--client`](#mcp-add---client-antigravity-or-both).
+
+A server can read everything in its folder, so `mcp add` refuses to run in your home folder, the folder that holds all home folders, or the root of a drive. Run it in a project folder.
 
 ### `mcp add -w`: let Claude make changes
 
@@ -147,9 +160,10 @@ If you run `mcp add` without `-w` on a folder whose server already has write too
 
 ### `mcp add --client`: Antigravity, or both
 
-`mcp add` adds the server to Claude Desktop unless you say otherwise. `--client` picks the app:
+`--client` picks the app, without asking:
 
 ```sh
+mcp add --client claude               # Claude Desktop only
 mcp add --client antigravity          # Google Antigravity only
 mcp add --client claude,antigravity   # both
 mcp add --client all                  # every supported app that is installed
@@ -219,7 +233,7 @@ If it finds any, it lists exactly what it would remove and asks `Cleanup? [y/N]`
 |---|---|---|
 | `-w`, `--write` | `add` | Add write, git and (with `go.mod`) Go tools |
 | `--name <name>` | `add`, `remove` | Server name (default: the folder name) |
-| `--client <list>` | all | `claude`, `antigravity`, both (`claude,antigravity`) or `all`. Default: `claude` for `add`, every installed app for `remove` and `status` |
+| `--client <list>` | all | `claude`, `antigravity`, both (`claude,antigravity`) or `all`. Default: the installed apps (`add` asks when there are several) |
 | `-v`, `--verbose` | `status` | List every tool under each server |
 | `--config-path <path>` | all | Use this config file instead of finding it (`claude_desktop_config.json`, or `mcp_config.json` with `--client antigravity`). Needs a single client |
 | `-y`, `--yes` | all | Answer yes to every prompt |
