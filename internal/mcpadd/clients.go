@@ -27,14 +27,21 @@ type Client struct {
 	Reload   string // what the user must do after the config changed
 
 	// files are config files relative to the home folder, most preferred
-	// first. The first one that exists is used.
+	// first; they may hold glob patterns. The first one that exists is used.
 	files []string
-	// newFile (relative to home) is created when none of files exists but
-	// one of installDirs does, i.e. the app is installed but has no MCP
-	// config yet. Empty means the config file must already exist.
-	newFile     string
+	// installDirs (relative to home, may hold glob patterns) show that the
+	// app has been started but has no MCP config yet. The config is then
+	// created at newFile (relative to home), or, when newFile is empty, as
+	// FileName inside the installDir that was found. No installDirs means
+	// the config file must already exist.
 	installDirs []string
+	newFile     string
 }
+
+// msixClaude matches Claude Desktop's MSIX package folder. Its name depends
+// on how it was installed (e.g. AnthropicPBC.Claude_p3wjhkq2mfxz8 or
+// Claude_pzs8sxrjxfjjc), so it is matched by pattern.
+var msixClaude = filepath.Join("AppData", "Local", "Packages", "*Claude_*", "LocalCache", "Roaming", "Claude")
 
 var (
 	ClaudeDesktop = &Client{
@@ -44,9 +51,18 @@ var (
 		Reload:   "Restart Claude Desktop",
 		files: []string{
 			filepath.Join("AppData", "Roaming", "Claude", "claude_desktop_config.json"),
-			filepath.Join("AppData", "Local", "Packages", "AnthropicPBC.Claude_p3wjhkq2mfxz8", "LocalCache", "Roaming", "Claude", "claude_desktop_config.json"),
+			filepath.Join(msixClaude, "claude_desktop_config.json"),
 			filepath.Join("Library", "Application Support", "Claude", "claude_desktop_config.json"),
 			filepath.Join(".config", "Claude", "claude_desktop_config.json"),
+		},
+		// Claude Desktop only writes its config once you open Settings →
+		// Developer → Edit Config. Its data folder exists after the first
+		// start, so the config can be created there.
+		installDirs: []string{
+			filepath.Join("AppData", "Roaming", "Claude"),
+			msixClaude,
+			filepath.Join("Library", "Application Support", "Claude"),
+			filepath.Join(".config", "Claude"),
 		},
 	}
 
@@ -151,24 +167,40 @@ func searchHomes() []string {
 	return homes
 }
 
+// expand returns home/rel, or the sorted matches when rel is a glob pattern.
+func expand(home, rel string) []string {
+	p := filepath.Join(home, rel)
+	if !strings.ContainsAny(rel, "*?[") {
+		return []string{p}
+	}
+	m, _ := filepath.Glob(p)
+	sort.Strings(m)
+	return m
+}
+
 // Find returns the client's config file: the first existing one, or, when
-// the client is installed but has no config yet, where to create it.
+// the client has been started but has no config yet, where to create it.
 func (c *Client) Find() (string, bool) {
 	homes := searchHomes()
 	for _, h := range homes {
 		for _, f := range c.files {
-			if p := filepath.Join(h, f); fileExists(p) {
-				return p, true
+			for _, p := range expand(h, f) {
+				if fileExists(p) {
+					return p, true
+				}
 			}
 		}
 	}
-	if c.newFile == "" {
-		return "", false
-	}
 	for _, h := range homes {
 		for _, d := range c.installDirs {
-			if dirExists(filepath.Join(h, d)) {
-				return filepath.Join(h, c.newFile), true
+			for _, p := range expand(h, d) {
+				if !dirExists(p) {
+					continue
+				}
+				if c.newFile != "" {
+					return filepath.Join(h, c.newFile), true
+				}
+				return filepath.Join(p, c.FileName), true
 			}
 		}
 	}
@@ -196,7 +228,7 @@ func (c *Client) checkedPaths() []string {
 // usable reports whether p can be used as this client's config: it exists,
 // or the client may create it and its folder exists.
 func (c *Client) usable(p string) bool {
-	return fileExists(p) || (c.newFile != "" && dirExists(filepath.Dir(p)))
+	return fileExists(p) || (len(c.installDirs) > 0 && dirExists(filepath.Dir(p)))
 }
 
 // ── saved config path ─────────────────────────────────────────────────────────

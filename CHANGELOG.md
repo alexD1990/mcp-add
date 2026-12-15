@@ -23,6 +23,12 @@ All notable changes to `mcp` are listed here. The format follows
 - Tags like `v0.2.0-rc.1` are published as GitHub pre-releases, which the
   install scripts only install when asked for by `MCP_VERSION`.
 - Tests run on Linux, macOS and Windows, on `main` and `dev`.
+- Claude Desktop is found under any MSIX package name
+  (`%LOCALAPPDATA%\Packages\*Claude_*`), not just one hard-coded name.
+- When Claude Desktop has been started but has no
+  `claude_desktop_config.json` yet, `mcp` creates it, instead of asking you
+  to open Settings → Developer → Edit Config first.
+- A clearer error when no supported app is found.
 - `mcp status` shows what each server can do in a new **Tools** column:
   `read`, `write` or `read/write`, with `+` when it has more tools (git, go, …).
   A note under the list says which groups the `+` stands for.

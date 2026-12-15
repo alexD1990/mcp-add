@@ -99,9 +99,65 @@ func TestAntigravityFind(t *testing.T) {
 		t.Errorf("shared: got %q, want %s", p, shared)
 	}
 
-	// Claude Desktop never creates its config.
+	// Antigravity's folders don't make Claude Desktop show up.
 	if p, ok := ClaudeDesktop.Find(); ok {
 		t.Errorf("Claude Desktop found at %s", p)
+	}
+}
+
+func TestClaudeFind(t *testing.T) {
+	h := fakeHome(t)
+	// An MSIX install, under a package name that isn't hard-coded anywhere.
+	msix := filepath.Join(h, "AppData", "Local", "Packages", "Claude_pzs8sxrjxfjjc", "LocalCache", "Roaming", "Claude")
+	msixCfg := filepath.Join(msix, "claude_desktop_config.json")
+	roamingCfg := filepath.Join(h, "AppData", "Roaming", "Claude", "claude_desktop_config.json")
+
+	if p, ok := ClaudeDesktop.Find(); ok {
+		t.Fatalf("not installed: found %s", p)
+	}
+
+	// Started once, no config yet: create it in the app's folder.
+	mkdir(t, msix)
+	if p, ok := ClaudeDesktop.Find(); !ok || p != msixCfg {
+		t.Errorf("msix folder: got %q %v, want %s", p, ok, msixCfg)
+	}
+	if !ClaudeDesktop.usable(msixCfg) {
+		t.Error("msix config path not usable")
+	}
+
+	writeFile(t, msixCfg, `{}`)
+	if p, _ := ClaudeDesktop.Find(); p != msixCfg {
+		t.Errorf("msix config: got %q, want %s", p, msixCfg)
+	}
+
+	// The classic install's config wins over the MSIX one.
+	mkdir(t, filepath.Dir(roamingCfg))
+	writeFile(t, roamingCfg, `{}`)
+	if p, _ := ClaudeDesktop.Find(); p != roamingCfg {
+		t.Errorf("roaming: got %q, want %s", p, roamingCfg)
+	}
+
+	// Other apps' package folders don't count.
+	h2 := fakeHome(t)
+	mkdir(t, filepath.Join(h2, "AppData", "Local", "Packages", "SomeClaudeTool", "LocalCache", "Roaming", "Claude"))
+	if p, ok := ClaudeDesktop.Find(); ok {
+		t.Errorf("matched another app's package: %s", p)
+	}
+}
+
+func TestRegisterInNewClaudeConfig(t *testing.T) {
+	h := fakeHome(t)
+	msix := filepath.Join(h, "AppData", "Local", "Packages", "Claude_pzs8sxrjxfjjc", "LocalCache", "Roaming", "Claude")
+	mkdir(t, msix)
+	p, err := configPath(ClaudeDesktop, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := testUI("").RegisterServer(ClaudeDesktop, p, "demo", entry); err != nil {
+		t.Fatal(err)
+	}
+	if readJSON(t, filepath.Join(msix, "claude_desktop_config.json"))["mcpServers"].(map[string]any)["demo"] == nil {
+		t.Error("entry not written to the new config")
 	}
 }
 
@@ -272,8 +328,14 @@ func TestAddTargets(t *testing.T) {
 
 func TestAddTargetsAllNeedsAClient(t *testing.T) {
 	fakeHome(t)
-	if _, err := testUI("").addTargets(Options{Client: "all"}); err == nil {
-		t.Error("want error when no client is installed")
+	_, err := testUI("").addTargets(Options{Client: "all"})
+	if err == nil || !strings.Contains(err.Error(), "found neither Claude Desktop nor Antigravity") ||
+		!strings.Contains(err.Error(), "Start the app at least once") {
+		t.Errorf("want a helpful error when no client is installed, got %v", err)
+	}
+	_, err = manageTargets(Options{Client: "antigravity"})
+	if err == nil || !strings.Contains(err.Error(), "Antigravity config not found") {
+		t.Errorf("single client: got %v", err)
 	}
 }
 

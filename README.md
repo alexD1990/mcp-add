@@ -39,10 +39,12 @@ irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex
 In **Command Prompt** (cmd):
 
 ```bat
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex"
+powershell -c "irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex"
 ```
 
-The script downloads the latest release for your CPU, checks its checksum, puts `mcp.exe` in `%LOCALAPPDATA%\Programs\mcp-add` and adds that folder to your user `PATH`. No administrator rights are needed. **Open a new terminal afterwards**, then check that it works:
+(On a Norwegian keyboard, `\` is the key left of Backspace and `|` is the key left of `1`.)
+
+The script downloads the latest release for your CPU, checks its checksum, puts `mcp.exe` in `%LOCALAPPDATA%\Programs\mcp-add` and adds that folder to your user `PATH`. No administrator rights are needed. **Close the terminal window and open a new one afterwards** (a new tab isn't always enough), then check that it works:
 
 ```powershell
 mcp version
@@ -60,7 +62,7 @@ irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex
 
 ```bat
 set MCP_VERSION=v0.1.0
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex"
+powershell -c "irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex"
 ```
 
 If something goes wrong, see [Installing on Windows: troubleshooting](docs/install-windows-troubleshooting.md). It's written so you can also hand it to an AI assistant that has a terminal.
@@ -278,7 +280,7 @@ irm https://raw.githubusercontent.com/alexD1990/mcp-add/dev/install.ps1 | iex
 ```bat
 :: Windows cmd
 set MCP_VERSION=v0.2.0-rc.1
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/alexD1990/mcp-add/dev/install.ps1 | iex"
+powershell -c "irm https://raw.githubusercontent.com/alexD1990/mcp-add/dev/install.ps1 | iex"
 ```
 
 For the next try, tag `v0.2.0-rc.2`. When it's ready, merge `dev` into `main` and tag `v0.2.0`. To clean up, delete the pre-releases and their tags on GitHub.

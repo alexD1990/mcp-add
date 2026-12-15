@@ -4,7 +4,7 @@
 #
 # From cmd.exe:
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex"
+#   powershell -c "irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex"
 #
 # Environment:
 #   MCP_VERSION       release tag to install (default: latest stable), e.g. v0.2.0-rc.1
@@ -97,7 +97,8 @@ $ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very
         [Environment]::SetEnvironmentVariable('MCP_ADD_PATH_REFRESH', '1', 'User')
         [Environment]::SetEnvironmentVariable('MCP_ADD_PATH_REFRESH', $null, 'User')
         Write-Host ''
-        Write-Host "Added $BinDir to your PATH. Open a new terminal to use '$BinName'."
+        Write-Host "Added $BinDir to your PATH. Close this terminal window and open a new one to use '$BinName'."
+        Write-Host "Until then, use the full path: `"$target`" version"
     }
     $key.Close()
     # Appended, like in a new terminal (system PATH, then user PATH), so the

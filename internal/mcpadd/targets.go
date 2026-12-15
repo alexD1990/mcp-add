@@ -44,7 +44,13 @@ func errNoClient(clients []*Client) error {
 	for i, c := range clients {
 		names[i] = c.Name
 	}
-	return errors.New("no config found for " + strings.Join(names, " or ") + ". Use --client and --config-path")
+	what := "did not find " + names[0]
+	if len(names) > 1 {
+		what = "found neither " + strings.Join(names, " nor ")
+	}
+	return errors.New(what + ".\n" +
+		"  Start the app at least once (it creates its settings folder then), and run this again.\n" +
+		"  Or point to its config file with --client and --config-path")
 }
 
 // addTargets returns the configs `mcp add` writes to. Without --client that
