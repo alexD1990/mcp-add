@@ -268,7 +268,7 @@ The workflow builds `mcp` for Linux, macOS and Windows (amd64 and arm64), and at
 
 ### Testing a pre-release
 
-Work that isn't ready goes on the `dev` branch. Tests run there on Linux, macOS and Windows, just like on `main`. To try a build on another machine without publishing it to everyone, tag it as a pre-release:
+Work that isn't ready goes on the `dev` branch. Tests run there on Linux and Windows; `main` and pull requests also test on macOS, whose runners often have a long queue. To try a build on another machine without publishing it to everyone, tag it as a pre-release:
 
 ```sh
 git push origin dev
