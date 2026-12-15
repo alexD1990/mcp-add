@@ -63,6 +63,8 @@ set MCP_VERSION=v0.1.0
 powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex"
 ```
 
+If something goes wrong, see [Installing on Windows: troubleshooting](docs/install-windows-troubleshooting.md). It's written so you can also hand it to an AI assistant that has a terminal.
+
 To uninstall, delete `%LOCALAPPDATA%\Programs\mcp-add` and remove it from your user `PATH` (Settings → System → About → Advanced system settings → Environment Variables). Run `mcp remove` in your project folders first if you want their servers gone too.
 
 **Other ways to install**
