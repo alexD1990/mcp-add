@@ -19,7 +19,7 @@ const usage = `mcp — set up local MCP servers for Claude Desktop and keep them
 Usage:
   mcp add [flags] [dir]      Create dir/.mcp/server.py and add it to Claude Desktop
   mcp remove [flags] [dir]   Remove dir's server from Claude Desktop and delete dir/.mcp
-  mcp status [flags] [dir]   Show servers out of sync and offer to clean up
+  mcp status [flags] [dir]   List servers and their tools, offer to clean up
 
 dir defaults to the current directory.
 
@@ -34,8 +34,11 @@ remove:
   --name string          Also remove the Claude Desktop entry with this name
 
 status:
-  Lists servers made by mcp add (or apm add) in Claude Desktop. Flags entries
-  whose .mcp/server.py is gone, and a dir/.mcp that Claude doesn't know about.
+  Lists servers made by mcp add (or apm add) in Claude Desktop, with their
+  tools: read, write or read/write, and "+" when there are more (git, go, ...).
+  Flags entries whose .mcp/server.py is gone, and a dir/.mcp that Claude
+  doesn't know about.
+  -v, --verbose          List every tool under each server
 
 Common flags:
   --config-path string   Path to claude_desktop_config.json (normally found automatically)
@@ -86,6 +89,10 @@ func runCmd(cmd string, args []string, fn func(mcpadd.Options, *mcpadd.UI) error
 	if cmd == "add" {
 		fs.BoolVar(&opts.Write, "write", false, "")
 		fs.BoolVar(&opts.Write, "w", false, "")
+	}
+	if cmd == "status" {
+		fs.BoolVar(&opts.Verbose, "verbose", false, "")
+		fs.BoolVar(&opts.Verbose, "v", false, "")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

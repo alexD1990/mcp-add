@@ -120,6 +120,30 @@ mcp remove ~/projects/other
 
 Lists every server in Claude Desktop that `mcp add` created, and checks that each one still has its `server.py`. Other servers in your config, such as npx servers, are left out.
 
+The **Tools** column shows what each server can do, read from its `server.py`: `read`, `write` or `read/write`. A `+` means it has more tools, such as git or go:
+
+```
+Claude Desktop  config: ~/Library/Application Support/Claude/claude_desktop_config.json
+
+    Server   Tools         Script
+  ✓ docs     read          /Users/me/projects/docs/.mcp/server.py
+  ✓ my-repo  read/write +  /Users/me/projects/my-repo/.mcp/server.py
+
+  + = more tools (git, go). Run mcp status -v to see them.
+```
+
+`mcp status -v` lists every tool under each server:
+
+```
+  ✓ my-repo  read/write +  /Users/me/projects/my-repo/.mcp/server.py
+      read   read_file, list_directory, search_content
+      write  write_file, edit_file
+      git    git_status, git_diff, git_log, git_commit
+      go     go_build, go_test
+```
+
+Tools you add to `server.py` yourself are listed under `other`.
+
 ### Cleanup
 
 ![mcp status with cleanup](docs/status-cleanup.gif)
@@ -137,6 +161,7 @@ If it finds any, it lists exactly what it would remove and asks `Cleanup? [y/N]`
 |---|---|---|
 | `-w`, `--write` | `add` | Add write, git and (with `go.mod`) Go tools |
 | `--name <name>` | `add`, `remove` | Server name (default: the folder name) |
+| `-v`, `--verbose` | `status` | List every tool under each server |
 | `--config-path <path>` | all | Use this `claude_desktop_config.json` instead of finding it |
 | `-y`, `--yes` | all | Answer yes to every prompt |
 

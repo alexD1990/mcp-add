@@ -51,6 +51,120 @@ func HasWriteTools(serverPy string) bool {
 	return strings.Contains(serverPy, "def write_file(")
 }
 
+// toolGroups are the tool groups mcp add knows, in display order. Tools that
+// are in none of them are put in "other".
+var toolGroups = []struct {
+	name  string
+	tools []string
+}{
+	{"read", []string{"read_file", "list_directory", "search_content"}},
+	{"write", []string{"write_file", "edit_file"}},
+	{"git", []string{"git_status", "git_diff", "git_log", "git_commit"}},
+	{"go", []string{"go_build", "go_test"}},
+}
+
+// ToolGroup is a named set of tools found in a server.py.
+type ToolGroup struct {
+	Name  string
+	Tools []string
+}
+
+// ParseTools returns the names of the functions marked with @mcp.tool() in a
+// server.py, in file order.
+func ParseTools(serverPy string) []string {
+	var out []string
+	pending := false
+	for _, line := range strings.Split(serverPy, "\n") {
+		t := strings.TrimSpace(line)
+		switch {
+		case t == "@mcp.tool" || strings.HasPrefix(t, "@mcp.tool("):
+			pending = true
+		case pending && (strings.HasPrefix(t, "def ") || strings.HasPrefix(t, "async def ")):
+			t = strings.TrimPrefix(strings.TrimPrefix(t, "async "), "def ")
+			if i := strings.IndexByte(t, '('); i > 0 {
+				out = append(out, strings.TrimSpace(t[:i]))
+			}
+			pending = false
+		}
+	}
+	return out
+}
+
+// GroupTools sorts tools into the known groups, then "other". Empty groups
+// are left out.
+func GroupTools(tools []string) []ToolGroup {
+	known := map[string]string{}
+	for _, g := range toolGroups {
+		for _, t := range g.tools {
+			known[t] = g.name
+		}
+	}
+	byGroup := map[string][]string{}
+	for _, t := range tools {
+		g, ok := known[t]
+		if !ok {
+			g = "other"
+		}
+		byGroup[g] = append(byGroup[g], t)
+	}
+	var out []ToolGroup
+	for _, g := range toolGroups {
+		if ts := byGroup[g.name]; len(ts) > 0 {
+			out = append(out, ToolGroup{g.name, ts})
+		}
+	}
+	if ts := byGroup["other"]; len(ts) > 0 {
+		out = append(out, ToolGroup{"other", ts})
+	}
+	return out
+}
+
+// ServerMode is the short form mcp status shows: "read", "write" or
+// "read/write", with " +" when the server has more tools (git, go, ...).
+func ServerMode(groups []ToolGroup) string {
+	var read, write, more bool
+	for _, g := range groups {
+		switch g.Name {
+		case "read":
+			read = true
+		case "write":
+			write = true
+		default:
+			more = true
+		}
+	}
+	var mode string
+	switch {
+	case read && write:
+		mode = "read/write"
+	case read:
+		mode = "read"
+	case write:
+		mode = "write"
+	case more:
+		return "other"
+	default:
+		return "none"
+	}
+	if more {
+		mode += " +"
+	}
+	return mode
+}
+
+// ToolSummary is the long form mcp add prints: "read-only",
+// "read + write + git", "read + write + git + go".
+func ToolSummary(groups []ToolGroup) string {
+	if len(groups) == 1 && groups[0].Name == "read" {
+		return "read-only"
+	}
+	names := make([]string, len(groups))
+	for i, g := range groups {
+		names[i] = g.Name
+	}
+	return strings.Join(names, " + ")
+}
+
 const pyHeader = `from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP

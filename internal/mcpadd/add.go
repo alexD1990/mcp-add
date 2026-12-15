@@ -12,6 +12,7 @@ type Options struct {
 	Name       string // server name; default: directory name
 	ConfigPath string // explicit claude_desktop_config.json
 	Write      bool   // also generate write, edit and git tools (+ go tools if go.mod exists)
+	Verbose    bool   // status: list every tool under each server
 }
 
 // Run scaffolds .mcp/server.py + .mcp/config.json in Dir and registers the
@@ -61,7 +62,8 @@ func Run(opts Options, u *UI) error {
 	if err := os.MkdirAll(mcpDir, 0o755); err != nil {
 		return fmt.Errorf("could not create .mcp directory: %w", err)
 	}
-	if err := os.WriteFile(serverPy, []byte(ServerPy(dir, name, tmpl)), 0o644); err != nil {
+	script := ServerPy(dir, name, tmpl)
+	if err := os.WriteFile(serverPy, []byte(script), 0o644); err != nil {
 		return fmt.Errorf("could not write .mcp/server.py: %w", err)
 	}
 	local := map[string]any{
@@ -87,14 +89,7 @@ func Run(opts Options, u *UI) error {
 		return err
 	}
 
-	mode := "read-only"
-	if tmpl.Write {
-		mode = "read + write + git"
-		if tmpl.Go {
-			mode += " + go"
-		}
-	}
-	u.Printf("\n%s %s added successfully (%s).\n", u.Green("✓"), u.Bold(name), mode)
+	u.Printf("\n%s %s added successfully (%s).\n", u.Green("✓"), u.Bold(name), ToolSummary(GroupTools(ParseTools(script))))
 	u.Printf("  Config written to: %s\n", u.Dim(configPath))
 	u.Printf("  Server script:     %s\n", u.Dim(serverPy))
 	u.Printf("\n%s\n", u.Bold("Next steps:"))

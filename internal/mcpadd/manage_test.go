@@ -2,10 +2,13 @@ package mcpadd
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestScriptPath(t *testing.T) {
@@ -159,6 +162,172 @@ func TestStatusDeclinedChangesNothing(t *testing.T) {
 	}
 	if !fileExists(filepath.Join(f.repo, ".mcp", "server.py")) {
 		t.Error(".mcp/ deleted")
+	}
+}
+
+func TestParseAndGroupTools(t *testing.T) {
+	custom := ServerPy("/r", "r", Template{}) + `
+
+@mcp.tool()
+def deploy(env: str) -> str:
+    return env
+
+
+@mcp.tool
+async def ping() -> str:
+    return "pong"
+
+
+def _helper(x):  # not a tool
+    return x
+`
+	cases := []struct {
+		name    string
+		src     string
+		mode    string
+		summary string
+		groups  string
+	}{
+		{"read-only", ServerPy("/r", "r", Template{}), "read", "read-only",
+			"read: read_file list_directory search_content"},
+		{"write", ServerPy("/r", "r", Template{Write: true}), "read/write +", "read + write + git",
+			"read: read_file list_directory search_content | write: write_file edit_file | git: git_status git_diff git_log git_commit"},
+		{"write+go", ServerPy("/r", "r", Template{Write: true, Go: true}), "read/write +", "read + write + git + go",
+			"read: read_file list_directory search_content | write: write_file edit_file | git: git_status git_diff git_log git_commit | go: go_build go_test"},
+		{"custom tools", custom, "read +", "read + other",
+			"read: read_file list_directory search_content | other: deploy ping"},
+		{"no tools", "print('hi')", "none", "", ""},
+	}
+	for _, c := range cases {
+		groups := GroupTools(ParseTools(c.src))
+		var parts []string
+		for _, g := range groups {
+			parts = append(parts, g.Name+": "+strings.Join(g.Tools, " "))
+		}
+		if got := strings.Join(parts, " | "); got != c.groups {
+			t.Errorf("%s: groups = %q, want %q", c.name, got, c.groups)
+		}
+		if got := ServerMode(groups); got != c.mode {
+			t.Errorf("%s: mode = %q, want %q", c.name, got, c.mode)
+		}
+		if got := ToolSummary(groups); got != c.summary {
+			t.Errorf("%s: summary = %q, want %q", c.name, got, c.summary)
+		}
+	}
+	if got := ServerMode([]ToolGroup{{"write", []string{"write_file"}}}); got != "write" {
+		t.Errorf("write without read: got %q", got)
+	}
+}
+
+// modeFixture: the read-only repo from newFixture plus a registered repo "rw"
+// with write tools, and no stale entries.
+func modeFixture(t *testing.T) fixture {
+	t.Helper()
+	f := newFixture(t, true)
+	rw := filepath.Join(f.root, "rw")
+	if err := os.MkdirAll(filepath.Join(rw, ".mcp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(rw, ".mcp", "server.py"), ServerPy(rw, "rw", Template{Write: true}))
+	cfg := readJSON(t, f.config)
+	s := cfg["mcpServers"].(map[string]any)
+	delete(s, "gone")
+	s["rw"] = map[string]any{"command": "python", "args": []string{filepath.Join(rw, ".mcp", "server.py")}}
+	if err := writeJSONAtomic(f.config, cfg); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func statusOutput(t *testing.T, opts Options) string {
+	t.Helper()
+	var out strings.Builder
+	if err := Status(opts, NewUI(strings.NewReader(""), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+func TestStatusShowsMode(t *testing.T) {
+	f := modeFixture(t)
+	out := statusOutput(t, f.opts)
+	for _, re := range []string{
+		`Server\s+Tools\s+Script`,
+		`✓ repo\s+read\s+\S*server\.py`,
+		`✓ rw\s+read/write \+\s+\S*server\.py`,
+		`\+ = more tools \(git\)\. Run mcp status -v`,
+	} {
+		if !regexp.MustCompile(re).MatchString(out) {
+			t.Errorf("output does not match %q:\n%s", re, out)
+		}
+	}
+	if strings.Contains(out, "git_commit") || strings.Contains(out, "─") {
+		t.Errorf("tool names or separator shown without -v:\n%s", out)
+	}
+}
+
+func TestStatusVerbose(t *testing.T) {
+	f := modeFixture(t)
+	f.opts.Verbose = true
+	out := statusOutput(t, f.opts)
+	for _, want := range []string{
+		"read   read_file, list_directory, search_content",
+		"write  write_file, edit_file",
+		"git    git_status, git_diff, git_log, git_commit",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "+ = more tools") {
+		t.Errorf("legend shown with -v:\n%s", out)
+	}
+	if n := strings.Count(out, "\n  ─"); n != 1 {
+		t.Errorf("want 1 separator between 2 servers, got %d:\n%s", n, out)
+	}
+}
+
+func TestWrapList(t *testing.T) {
+	got := wrapList([]string{"aaa", "bbb", "ccc", "dddddddddd", "e"}, 10)
+	want := []string{"aaa, bbb,", "ccc,", "dddddddddd,", "e"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestStatusVerboseWrapsLongToolLists(t *testing.T) {
+	f := modeFixture(t)
+	f.opts.Verbose = true
+	// give rw 20 extra git-like tools
+	var extra strings.Builder
+	var names []string
+	for i := 0; i < 20; i++ {
+		name := fmt.Sprintf("git_extra_tool_%02d", i)
+		names = append(names, name)
+		extra.WriteString("\n\n@mcp.tool()\ndef " + name + "() -> str:\n    return ''\n")
+	}
+	rwPy := filepath.Join(f.root, "rw", ".mcp", "server.py")
+	writeFile(t, rwPy, ServerPy(filepath.Join(f.root, "rw"), "rw", Template{Write: true})+extra.String())
+
+	out := statusOutput(t, f.opts)
+	sepW := 0
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "  ─") {
+			sepW = utf8.RuneCountInString(line)
+		}
+	}
+	if sepW == 0 {
+		t.Fatalf("no separator:\n%s", out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "      ") && utf8.RuneCountInString(line) > sepW {
+			t.Errorf("tool line wider than separator (%d):\n%q", sepW, line)
+		}
+	}
+	for _, n := range names {
+		if !strings.Contains(out, n) {
+			t.Errorf("tool %s missing:\n%s", n, out)
+		}
 	}
 }
 

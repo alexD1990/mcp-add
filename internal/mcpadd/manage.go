@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // entryRef is one server entry in the Claude Desktop config.
@@ -215,6 +216,46 @@ func Remove(opts Options, u *UI) error {
 
 // ── mcp status ────────────────────────────────────────────────────────────────
 
+// scriptTools reads a server.py and returns its tools by group, or nil if
+// the file can't be read.
+func scriptTools(path string) []ToolGroup {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return GroupTools(ParseTools(string(data)))
+}
+
+// padRight pads s with spaces to width w (counted in runes).
+func padRight(s string, w int) string {
+	return s + strings.Repeat(" ", max(0, w-utf8.RuneCountInString(s)))
+}
+
+// wrapList joins items with ", " into lines no wider than width, breaking
+// only between items. An item longer than width gets a line of its own.
+func wrapList(items []string, width int) []string {
+	var lines []string
+	cur := ""
+	for i, it := range items {
+		if i < len(items)-1 {
+			it += ","
+		}
+		switch {
+		case cur == "":
+			cur = it
+		case utf8.RuneCountInString(cur)+1+utf8.RuneCountInString(it) <= width:
+			cur += " " + it
+		default:
+			lines = append(lines, cur)
+			cur = it
+		}
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return lines
+}
+
 // Status lists the servers made by mcp add / apm add in Claude Desktop and
 // flags those out of sync: registered but the script is gone, or a local
 // .mcp/server.py in dir that Claude doesn't know about. Offers to clean up.
@@ -237,6 +278,8 @@ func Status(opts Options, u *UI) error {
 	// Claude doesn't know about it.
 	type row struct {
 		name, path, problem string
+		groups              []ToolGroup
+		missing             bool // script gone: no tools to show
 	}
 	var rows []row
 	var stale []entryRef
@@ -246,32 +289,82 @@ func Status(opts Options, u *UI) error {
 			localRegistered = true
 		}
 		if fileExists(r.script) {
-			rows = append(rows, row{r.name, r.script, ""})
+			rows = append(rows, row{name: r.name, path: r.script, groups: scriptTools(r.script)})
 			continue
 		}
 		stale = append(stale, r)
-		rows = append(rows, row{r.name, r.script, "script missing"})
+		rows = append(rows, row{name: r.name, path: r.script, problem: "script missing", missing: true})
 	}
 	orphan := fileExists(localPy) && !localRegistered
 	if orphan {
-		rows = append(rows, row{localName(dir), slashDir(filepath.Join(dir, ".mcp")), "not registered in Claude Desktop"})
+		rows = append(rows, row{name: localName(dir), path: localPy, problem: "not registered in Claude Desktop", groups: scriptTools(localPy)})
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].name < rows[j].name })
 
-	u.Printf("\n%s %s\n", u.Bold("Claude Desktop"), u.Dim(cfgPath))
+	u.Printf("\n%s  %s\n", u.Bold("Claude Desktop"), u.Dim("config: "+cfgPath))
 	if len(rows) == 0 {
-		u.Printf("  %s\n", u.Dim("(no servers from mcp add)"))
-	}
-	width := 0
-	for _, r := range rows {
-		width = max(width, len(r.name))
-	}
-	for _, r := range rows {
-		pad := strings.Repeat(" ", width-len(r.name))
-		if r.problem == "" {
-			u.Printf("  %s %s%s  %s\n", u.Green("✓"), r.name, pad, u.Dim(r.path))
-		} else {
-			u.Printf("  %s %s%s  %s  %s\n", u.Red("✗"), r.name, pad, u.Dim(r.path), u.Yellow(r.problem))
+		u.Printf("\n  %s\n", u.Dim("(no servers from mcp add)"))
+	} else {
+		modes := make([]string, len(rows))
+		nameW, modeW := len("Server"), len("Tools")
+		var extra []string // groups behind "+", for the legend
+		seen := map[string]bool{}
+		for i, r := range rows {
+			modes[i] = "-"
+			if !r.missing {
+				modes[i] = ServerMode(r.groups)
+			}
+			nameW = max(nameW, utf8.RuneCountInString(r.name))
+			modeW = max(modeW, utf8.RuneCountInString(modes[i]))
+			for _, g := range r.groups {
+				if g.Name != "read" && g.Name != "write" && !seen[g.Name] {
+					seen[g.Name] = true
+					extra = append(extra, g.Name)
+				}
+			}
+		}
+		groupW, pathW := 0, 0
+		for _, r := range rows {
+			pathW = max(pathW, utf8.RuneCountInString(r.path))
+			for _, g := range r.groups {
+				groupW = max(groupW, len(g.Name))
+			}
+		}
+		// -v: a line between servers, as wide as the table. Tool lists are
+		// wrapped so they end where the line ends.
+		sepW := 2 + nameW + 2 + modeW + 2 + pathW
+		sep := u.Dim(strings.Repeat("─", sepW))
+		toolIndent := strings.Repeat(" ", 6+groupW+2)
+		toolW := max(20, 2+sepW-len(toolIndent))
+
+		u.Printf("\n    %s  %s  %s\n", u.Dim(padRight("Server", nameW)), u.Dim(padRight("Tools", modeW)), u.Dim("Script"))
+		for i, r := range rows {
+			if opts.Verbose && i > 0 {
+				u.Printf("  %s\n", sep)
+			}
+			mark := u.Green("✓")
+			if r.problem != "" {
+				mark = u.Red("✗")
+			}
+			u.Printf("  %s %s  %s  %s", mark, padRight(r.name, nameW), padRight(modes[i], modeW), u.Dim(r.path))
+			if r.problem != "" {
+				u.Printf("  %s", u.Yellow(r.problem))
+			}
+			u.Printf("\n")
+			if opts.Verbose {
+				for _, g := range r.groups {
+					for j, line := range wrapList(g.Tools, toolW) {
+						if j == 0 {
+							u.Printf("      %s  %s\n", u.Dim(padRight(g.Name, groupW)), line)
+						} else {
+							u.Printf("%s%s\n", toolIndent, line)
+						}
+					}
+				}
+			}
+		}
+		if len(extra) > 0 && !opts.Verbose {
+			u.Printf("\n  %s\n", u.Dim("+ = more tools ("+strings.Join(extra, ", ")+"). Run mcp status -v to see them."))
 		}
 	}
 
