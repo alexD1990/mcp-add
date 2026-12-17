@@ -13,15 +13,11 @@ administrator. Everything here works as a normal user.
 ```powershell
 $PSVersionTable.PSVersion
 $env:PROCESSOR_ARCHITECTURE
-Get-Command python -All -ErrorAction SilentlyContinue | Select-Object Source
 Test-Path "$env:APPDATA\Claude"
 Test-Path "$env:USERPROFILE\.gemini"
 ```
 
-- `python` must point to a real Python 3.10+, **not** `...\WindowsApps\python.exe`
-  (that is only a link to the Microsoft Store). If missing: install from
-  https://www.python.org/downloads/windows/ with **Add python.exe to PATH**
-  ticked, then open a new PowerShell window.
+- No Python is needed: the server is built into `mcp.exe`.
 - `Claude` / `.gemini` show whether Claude Desktop and Antigravity have been
   started at least once. Start each app once if they are `False`.
 
@@ -77,7 +73,7 @@ Restart Claude Desktop and Antigravity. Both should list a server named `mcp-tes
 | `Expand-Archive` error | Old PowerShell or blocked zip | Use the manual install below |
 | `mcp : The term 'mcp' is not recognized` | Old window | Open a new window, or run `& "$env:LOCALAPPDATA\Programs\mcp-add\mcp.exe" version` |
 | `mcp version` prints `MCP version ...` | The MCP Python SDK's `mcp.exe` comes first on PATH | Run the full path above, or reinstall with `$env:MCP_BIN_NAME = "mcp-add"` |
-| `python not found` / `No Python with a compatible 'mcp' package` | No real Python, or pip install failed | Install Python (step 1), then `python -m pip install "mcp<2"` |
+| A server shows **Failed** in the app | See its log | Claude Desktop: Settings → Developer → the server → **View logs**, or `%LOCALAPPDATA%\Claude\logs\mcp-server-<name>.log`. Lines from the server start with `mcp serve:` |
 | `Claude Desktop config not found` | Claude Desktop never opened, or opened without a config file | Open Claude Desktop → Settings → Developer → Edit Config, then run again |
 | `no config found for ... Antigravity` | Antigravity never started | Start Antigravity once, then run again |
 

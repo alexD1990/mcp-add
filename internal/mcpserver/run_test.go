@@ -286,3 +286,30 @@ func TestWorkingDirectoryIsTheFolder(t *testing.T) {
 		t.Errorf("pwd = %q, want %q", r.Text, real)
 	}
 }
+
+func TestCommandsOutsidePathAreFound(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	bin := filepath.Join(home, "go", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "fake-go"), []byte("#!/bin/sh\necho found me\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "/usr/bin:/bin") // like wsl.exe -e: no ~/go/bin
+	s, err := New(t.TempDir(), "x", "v", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if r := s.run(context.Background(), time.Minute, nil, "fake-go"); r.Text != "found me" {
+		t.Errorf("%+v", r)
+	}
+	if r := s.run(context.Background(), time.Minute, nil, "still-missing-xyz"); r.Text != "Error: command not found: still-missing-xyz" {
+		t.Errorf("%+v", r)
+	}
+}

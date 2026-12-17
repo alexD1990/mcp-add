@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -33,13 +35,49 @@ func truncate(s string) string {
 	return s
 }
 
+// extraBinDirs are where go, git and friends are usually installed. The
+// apps start the server without a login shell (wsl.exe -e, a desktop
+// launcher), so PATH may not have them.
+func extraBinDirs() []string {
+	home, _ := os.UserHomeDir()
+	dirs := []string{
+		"/usr/local/go/bin",
+		filepath.Join(home, "go", "bin"),
+		filepath.Join(home, ".local", "go", "bin"),
+		filepath.Join(home, ".local", "bin"),
+		"/usr/local/bin",
+		"/opt/homebrew/bin",
+		"/usr/lib/go/bin",
+		"/snap/bin",
+	}
+	if m, _ := filepath.Glob(filepath.Join(home, "sdk", "go*", "bin")); len(m) > 0 {
+		dirs = append(dirs, m[len(m)-1])
+	}
+	return dirs
+}
+
+// lookPath returns name if it is on PATH, else the first executable name in
+// extraBinDirs, else name (and running it reports it missing).
+func lookPath(name string) string {
+	if _, err := exec.LookPath(name); err == nil || runtime.GOOS == "windows" || strings.ContainsRune(name, '/') {
+		return name
+	}
+	for _, d := range extraBinDirs() {
+		p := filepath.Join(d, name)
+		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
+			return p
+		}
+	}
+	return name
+}
+
 // run runs args in the folder, the way the Python server's _run did: stdout
 // then stderr, trimmed, "exit code N" first when it failed, "ok" when it
 // printed nothing.
 func (s *Server) run(ctx context.Context, timeout time.Duration, env []string, args ...string) Result {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd := exec.CommandContext(ctx, lookPath(args[0]), args[1:]...)
 	cmd.Dir = s.base
 	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), env...)
 	var stdout, stderr bytes.Buffer

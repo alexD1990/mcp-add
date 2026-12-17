@@ -11,62 +11,35 @@ import (
 	"unicode/utf8"
 )
 
-func TestScriptPath(t *testing.T) {
-	cases := []struct {
-		name  string
-		entry string
-		want  string
-		ours  bool
-	}{
-		{"mcp add", `{"command":"/usr/bin/python3","args":["/r/.mcp/server.py"]}`, "/r/.mcp/server.py", true},
-		{"mcp add wsl", `{"command":"wsl.exe","args":["-d","Ubuntu","-e","/usr/bin/python3","/r/.mcp/server.py"]}`, "/r/.mcp/server.py", true},
-		{"apm add wsl", `{"command":"wsl.exe","args":["-d","Ubuntu","-e","bash","-lc","/usr/bin/python3 \"/r/my repo/.mcp/server.py\""]}`, "/r/my repo/.mcp/server.py", true},
-		{"windows", `{"command":"python","args":["C:\\r\\.mcp\\server.py"]}`, `C:\r\.mcp\server.py`, true},
-		{"npx", `{"command":"npx","args":["-y","@modelcontextprotocol/server-github"]}`, "", false},
-		{"other script", `{"command":"python","args":["/r/server.py"]}`, "", false},
-		{"no args", `{"command":"node"}`, "", false},
-	}
-	for _, c := range cases {
-		var e any
-		if err := json.Unmarshal([]byte(c.entry), &e); err != nil {
-			t.Fatal(err)
-		}
-		got, ours := ScriptPath(e)
-		if got != c.want || ours != c.ours {
-			t.Errorf("%s: got (%q, %v), want (%q, %v)", c.name, got, ours, c.want, c.ours)
-		}
-	}
-}
-
-// fixture: a repo with .mcp/, a client config with the repo's entry, a stale
-// entry for a deleted repo, and an npx entry that must never be touched.
+// fixture: a repo set up with the built-in server, a client config with the
+// repo's entry, a stale entry for a deleted folder, and an npx entry that
+// must never be touched.
 type fixture struct {
-	root, repo, config string
-	opts               Options
+	root, repo, config, exe string
+	opts                    Options
 }
 
 func newFixture(t *testing.T, registerRepo bool) fixture {
 	t.Helper()
+	setWSL(t, "")
 	t.Setenv("HOME", t.TempDir()) // keep saved settings out of the test
+	exe := fakeExe(t)
 	root := t.TempDir()
 	repo := filepath.Join(root, "repo")
-	if err := os.MkdirAll(filepath.Join(repo, ".mcp", "__pycache__"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(repo, ".mcp", "server.py"), ServerPy(repo, "repo", Template{}))
-	writeFile(t, filepath.Join(repo, ".mcp", "config.json"), "{}")
+	mkdir(t, filepath.Join(repo, ".mcp"))
+	writeFile(t, filepath.Join(repo, ".mcp", "config.json"), `{"version":2,"name":"repo","groups":["read"]}`)
 
 	servers := map[string]any{
-		"gone":   map[string]any{"command": "python", "args": []string{filepath.Join(root, "deleted", ".mcp", "server.py")}},
+		"gone":   serve(exe, filepath.Join(root, "deleted")),
 		"github": map[string]any{"command": "npx", "args": []string{"-y", "server-github"}},
 	}
 	if registerRepo {
-		servers["repo"] = map[string]any{"command": "python", "args": []string{filepath.Join(repo, ".mcp", "server.py")}}
+		servers["repo"] = serve(exe, repo)
 	}
 	data, _ := json.Marshal(map[string]any{"mcpServers": servers, "theme": "dark"})
 	config := filepath.Join(root, "claude.json")
 	writeFile(t, config, string(data))
-	return fixture{root, repo, config, Options{Dir: repo, ConfigPath: config}}
+	return fixture{root, repo, config, exe, Options{Dir: repo, ConfigPath: config}}
 }
 
 func (f fixture) servers(t *testing.T) map[string]any {
@@ -76,6 +49,20 @@ func (f fixture) servers(t *testing.T) map[string]any {
 		t.Error("other config keys were lost")
 	}
 	return cfg["mcpServers"].(map[string]any)
+}
+
+func (f fixture) setServer(t *testing.T, name string, entry any) {
+	t.Helper()
+	cfg := readJSON(t, f.config)
+	s := cfg["mcpServers"].(map[string]any)
+	if entry == nil {
+		delete(s, name)
+	} else {
+		s[name] = entry
+	}
+	if err := writeJSONAtomic(f.config, cfg); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRemove(t *testing.T) {
@@ -95,6 +82,21 @@ func TestRemove(t *testing.T) {
 	}
 }
 
+func TestRemovePythonServer(t *testing.T) {
+	f := newFixture(t, false)
+	os.Remove(filepath.Join(f.repo, ".mcp", "config.json"))
+	mkdir(t, filepath.Join(f.repo, ".mcp", "__pycache__"))
+	writeFile(t, filepath.Join(f.repo, ".mcp", "server.py"), legacyPy([]string{"read"}))
+	writeFile(t, filepath.Join(f.repo, ".mcp", "server.py.old"), "x")
+	f.setServer(t, "repo", legacy(f.repo))
+	if err := Remove(f.opts, testUI("y\n")); err != nil {
+		t.Fatal(err)
+	}
+	if f.servers(t)["repo"] != nil || dirExists(filepath.Join(f.repo, ".mcp")) {
+		t.Error("python server not removed")
+	}
+}
+
 func TestRemoveDeclined(t *testing.T) {
 	f := newFixture(t, true)
 	before, _ := os.ReadFile(f.config)
@@ -104,8 +106,8 @@ func TestRemoveDeclined(t *testing.T) {
 	if after, _ := os.ReadFile(f.config); string(after) != string(before) {
 		t.Error("config changed")
 	}
-	if !fileExists(filepath.Join(f.repo, ".mcp", "server.py")) {
-		t.Error(".mcp/server.py deleted")
+	if !fileExists(filepath.Join(f.repo, ".mcp", "config.json")) {
+		t.Error(".mcp/config.json deleted")
 	}
 }
 
@@ -119,8 +121,8 @@ func TestRemoveKeepsOtherFilesInMcpDir(t *testing.T) {
 	if !fileExists(notes) {
 		t.Error("user file in .mcp/ was deleted")
 	}
-	if fileExists(filepath.Join(f.repo, ".mcp", "server.py")) {
-		t.Error("server.py not removed")
+	if fileExists(filepath.Join(f.repo, ".mcp", "config.json")) {
+		t.Error("config.json not removed")
 	}
 }
 
@@ -131,7 +133,7 @@ func TestStatusCleanup(t *testing.T) {
 	if err := Status(f.opts, u); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"gone", "script missing", "✗ repo", "not registered in Claude Desktop", "Cleaned up"} {
+	for _, want := range []string{"gone", "folder missing", "✗ repo", "not registered in Claude Desktop", "Cleaned up"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output missing %q:\n%s", want, out.String())
 		}
@@ -160,27 +162,94 @@ func TestStatusDeclinedChangesNothing(t *testing.T) {
 	if after, _ := os.ReadFile(f.config); string(after) != string(before) {
 		t.Error("config changed")
 	}
-	if !fileExists(filepath.Join(f.repo, ".mcp", "server.py")) {
+	if !fileExists(filepath.Join(f.repo, ".mcp", "config.json")) {
 		t.Error(".mcp/ deleted")
 	}
 }
 
+func TestStatusMissingConfigIsStale(t *testing.T) {
+	f := newFixture(t, true)
+	f.setServer(t, "gone", nil)
+	os.Remove(filepath.Join(f.repo, ".mcp", "config.json"))
+	out := statusOutput(t, f.opts)
+	if !strings.Contains(out, "not set up (no .mcp/config.json)") || !strings.Contains(out, "- repo from Claude Desktop") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestStatusFixesMovedBinary(t *testing.T) {
+	f := newFixture(t, true)
+	f.setServer(t, "gone", nil)
+	moved := serve(filepath.Join(f.root, "old-bin", "mcp"), f.repo)
+	moved["disabled"] = true
+	f.setServer(t, "repo", moved)
+
+	var out strings.Builder
+	if err := Status(f.opts, NewUI(strings.NewReader("y\n"), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "mcp not found at") || !strings.Contains(out.String(), "Fixed") {
+		t.Errorf("output:\n%s", out.String())
+	}
+	got := f.servers(t)["repo"].(map[string]any)
+	if got["command"] != f.exe || got["disabled"] != true {
+		t.Errorf("entry after fix: %v", got)
+	}
+}
+
+func TestStatusUpgradesPythonServers(t *testing.T) {
+	f := newFixture(t, false)
+	f.setServer(t, "gone", nil)
+	os.Remove(filepath.Join(f.repo, ".mcp", "config.json"))
+	writeFile(t, filepath.Join(f.repo, ".mcp", "server.py"), legacyPy([]string{"read", "write", "git"}))
+	f.setServer(t, "repo", legacy(f.repo))
+
+	// A Python server with tools of its own is shown, but not upgraded.
+	own := filepath.Join(f.root, "own")
+	mkdir(t, filepath.Join(own, ".mcp"))
+	writeFile(t, filepath.Join(own, ".mcp", "server.py"), legacyPy([]string{"read"}, "deploy"))
+	f.setServer(t, "own", legacy(own))
+
+	var out strings.Builder
+	if err := Status(f.opts, NewUI(strings.NewReader("y\n"), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	s := out.String()
+	for _, want := range []string{"Python (old)", "Python, has tools of its own", "Switch them to the built-in server?", "Switched"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("output missing %q:\n%s", want, s)
+		}
+	}
+	if e := entryOf(t, f.config, "repo"); e.Kind != kindServe {
+		t.Errorf("repo not switched: %+v", e)
+	}
+	if g := localGroups(t, f.repo); strings.Join(g, ",") != "read,write,git" {
+		t.Errorf("groups %v", g)
+	}
+	if e := entryOf(t, f.config, "own"); e.Kind != kindLegacy {
+		t.Errorf("server with own tools was switched: %+v", e)
+	}
+}
+
+func TestStatusLeavesOtherSystemsAlone(t *testing.T) {
+	f := newFixture(t, true)
+	f.setServer(t, "gone", nil)
+	// From Linux or Windows: an entry that runs in WSL, for a folder that
+	// doesn't exist here. It must not be called stale.
+	f.setServer(t, "wsl-repo", map[string]any{
+		"command": "wsl.exe", "args": []any{"-d", "Ubuntu", "-e", "/home/me/.local/bin/mcp", "serve", "/home/me/x"},
+		"env": map[string]any{"MCP_ADD": "1"},
+	})
+	out := statusOutput(t, f.opts)
+	if !regexp.MustCompile(`· wsl-repo\s+-\s+/home/me/x\s+\(WSL Ubuntu\)`).MatchString(out) {
+		t.Errorf("WSL entry not shown as another system:\n%s", out)
+	}
+	if !strings.Contains(out, "All in sync") || strings.Contains(out, "Cleanup") {
+		t.Errorf("WSL entry treated as stale:\n%s", out)
+	}
+}
+
 func TestParseAndGroupTools(t *testing.T) {
-	custom := ServerPy("/r", "r", Template{}) + `
-
-@mcp.tool()
-def deploy(env: str) -> str:
-    return env
-
-
-@mcp.tool
-async def ping() -> str:
-    return "pong"
-
-
-def _helper(x):  # not a tool
-    return x
-`
 	cases := []struct {
 		name    string
 		src     string
@@ -188,13 +257,13 @@ def _helper(x):  # not a tool
 		summary string
 		groups  string
 	}{
-		{"read-only", ServerPy("/r", "r", Template{}), "read", "read-only",
+		{"read-only", legacyPy([]string{"read"}), "read", "read-only",
 			"read: read_file list_directory search_content"},
-		{"write", ServerPy("/r", "r", Template{Write: true}), "read/write +", "read + write + git",
+		{"write", legacyPy([]string{"read", "write", "git"}), "read/write +", "read + write + git",
 			"read: read_file list_directory search_content | write: write_file edit_file | git: git_status git_diff git_log git_commit"},
-		{"write+go", ServerPy("/r", "r", Template{Write: true, Go: true}), "read/write +", "read + write + git + go",
+		{"write+go", legacyPy([]string{"read", "write", "git", "go"}), "read/write +", "read + write + git + go",
 			"read: read_file list_directory search_content | write: write_file edit_file | git: git_status git_diff git_log git_commit | go: go_build go_test"},
-		{"custom tools", custom, "read +", "read + other",
+		{"custom tools", legacyPy([]string{"read"}, "deploy", "ping"), "read +", "read + other",
 			"read: read_file list_directory search_content | other: deploy ping"},
 		{"no tools", "print('hi')", "none", "", ""},
 	}
@@ -217,25 +286,22 @@ def _helper(x):  # not a tool
 	if got := ServerMode([]ToolGroup{{"write", []string{"write_file"}}}); got != "write" {
 		t.Errorf("write without read: got %q", got)
 	}
+	async := "@mcp.tool\nasync def ping() -> str:\n    return 'pong'\n\ndef _helper(x):\n    return x\n"
+	if got := ParseTools(async); strings.Join(got, ",") != "ping" {
+		t.Errorf("async tool: %v", got)
+	}
 }
 
 // modeFixture: the read-only repo from newFixture plus a registered repo "rw"
-// with write tools, and no stale entries.
+// with write and git tools, and no stale entries.
 func modeFixture(t *testing.T) fixture {
 	t.Helper()
 	f := newFixture(t, true)
 	rw := filepath.Join(f.root, "rw")
-	if err := os.MkdirAll(filepath.Join(rw, ".mcp"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, filepath.Join(rw, ".mcp", "server.py"), ServerPy(rw, "rw", Template{Write: true}))
-	cfg := readJSON(t, f.config)
-	s := cfg["mcpServers"].(map[string]any)
-	delete(s, "gone")
-	s["rw"] = map[string]any{"command": "python", "args": []string{filepath.Join(rw, ".mcp", "server.py")}}
-	if err := writeJSONAtomic(f.config, cfg); err != nil {
-		t.Fatal(err)
-	}
+	mkdir(t, filepath.Join(rw, ".mcp"))
+	writeFile(t, filepath.Join(rw, ".mcp", "config.json"), `{"version":2,"name":"rw","groups":["read","write","git"]}`)
+	f.setServer(t, "gone", nil)
+	f.setServer(t, "rw", serve(f.exe, rw))
 	return f
 }
 
@@ -252,9 +318,9 @@ func TestStatusShowsMode(t *testing.T) {
 	f := modeFixture(t)
 	out := statusOutput(t, f.opts)
 	for _, re := range []string{
-		`Server\s+Tools\s+Script`,
-		`✓ repo\s+read\s+\S*server\.py`,
-		`✓ rw\s+read/write \+\s+\S*server\.py`,
+		`Server\s+Tools\s+Folder`,
+		`✓ repo\s+read\s+\S*repo`,
+		`✓ rw\s+read/write \+\s+\S*rw`,
 		`\+ = more tools \(git\)\. Run mcp status -v`,
 	} {
 		if !regexp.MustCompile(re).MatchString(out) {
@@ -298,16 +364,15 @@ func TestWrapList(t *testing.T) {
 func TestStatusVerboseWrapsLongToolLists(t *testing.T) {
 	f := modeFixture(t)
 	f.opts.Verbose = true
-	// give rw 20 extra git-like tools
-	var extra strings.Builder
+	// A Python server (kept for its own tools) with 20 extra tools.
 	var names []string
 	for i := 0; i < 20; i++ {
-		name := fmt.Sprintf("git_extra_tool_%02d", i)
-		names = append(names, name)
-		extra.WriteString("\n\n@mcp.tool()\ndef " + name + "() -> str:\n    return ''\n")
+		names = append(names, fmt.Sprintf("git_extra_tool_%02d", i))
 	}
-	rwPy := filepath.Join(f.root, "rw", ".mcp", "server.py")
-	writeFile(t, rwPy, ServerPy(filepath.Join(f.root, "rw"), "rw", Template{Write: true})+extra.String())
+	py := filepath.Join(f.root, "py")
+	mkdir(t, filepath.Join(py, ".mcp"))
+	writeFile(t, filepath.Join(py, ".mcp", "server.py"), legacyPy([]string{"read", "write", "git"}, names...))
+	f.setServer(t, "py", legacy(py))
 
 	out := statusOutput(t, f.opts)
 	sepW := 0
@@ -333,17 +398,9 @@ func TestStatusVerboseWrapsLongToolLists(t *testing.T) {
 
 func TestStatusInSync(t *testing.T) {
 	f := newFixture(t, true)
-	// drop the stale entry so everything is in sync
-	cfg := readJSON(t, f.config)
-	delete(cfg["mcpServers"].(map[string]any), "gone")
-	if err := writeJSONAtomic(f.config, cfg); err != nil {
-		t.Fatal(err)
-	}
-	var out strings.Builder
-	if err := Status(f.opts, NewUI(strings.NewReader(""), &out, false)); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(out.String(), "All in sync") || strings.Contains(out.String(), "Cleanup?") {
-		t.Errorf("unexpected output:\n%s", out.String())
+	f.setServer(t, "gone", nil)
+	out := statusOutput(t, f.opts)
+	if !strings.Contains(out, "All in sync") || strings.Contains(out, "Cleanup?") {
+		t.Errorf("unexpected output:\n%s", out)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,8 +13,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alexD1990/mcp-add/internal/mcpadd"
+	"github.com/alexD1990/mcp-add/internal/mcpserver"
 )
+
+// legacyPy is a .mcp/server.py like older versions of mcp add wrote, with
+// the tools of groups (only the parts mcp reads from it).
+func legacyPy(groups ...string) string {
+	var b strings.Builder
+	b.WriteString("from mcp.server.fastmcp import FastMCP\n\nmcp = FastMCP(\"x\")\n")
+	for _, g := range groups {
+		for _, tool := range mcpserver.GroupTools(g) {
+			fmt.Fprintf(&b, "\n\n@mcp.tool()\ndef %s() -> str:\n    return ''\n", tool)
+		}
+	}
+	b.WriteString("\n\nif __name__ == \"__main__\":\n    mcp.run()\n")
+	return b.String()
+}
 
 // serveSession starts `mcp serve dir`, sends the requests (one JSON object
 // per line), closes stdin and returns the responses by id and what went to
@@ -107,7 +122,7 @@ func TestServeWithGroupsInConfig(t *testing.T) {
 
 func TestServeOldPythonServer(t *testing.T) {
 	dir := t.TempDir()
-	py := mcpadd.ServerPy(dir, "old", mcpadd.Template{Write: true})
+	py := legacyPy("read", "write", "git")
 	writeFile(t, filepath.Join(dir, ".mcp", "server.py"), py)
 	writeFile(t, filepath.Join(dir, ".mcp", "config.json"),
 		`{"version": "1.0", "servers": {"old": {"command": "python3", "args": ["x/.mcp/server.py"]}}}`)
@@ -127,7 +142,7 @@ func TestServeOldPythonServer(t *testing.T) {
 
 func TestServeLeavesOutIncompleteAndCustomTools(t *testing.T) {
 	dir := t.TempDir()
-	py := mcpadd.ServerPy(dir, "x", mcpadd.Template{Write: true})
+	py := legacyPy("read", "write", "git")
 	py = strings.Replace(py, "def git_commit(", "def _no_commit(", 1) // git group no longer complete
 	py += "\n@mcp.tool()\ndef my_tool() -> str:\n    return 'x'\n"
 	writeFile(t, filepath.Join(dir, ".mcp", "server.py"), py)

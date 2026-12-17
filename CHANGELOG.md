@@ -6,15 +6,30 @@ All notable changes to `mcp` are listed here. The format follows
 
 ## [Unreleased]
 
+The server is now built into `mcp`. Python is no longer needed.
+
 ### Added
 
 - `mcp serve [dir]`: a built-in MCP server in Go, so the server no longer
   needs Python or the `mcp` package. It has the same tools as the generated
-  `server.py`, with the same descriptions. `mcp add` doesn't use it yet; to
-  try it, point an app's entry for a folder at
-  `{"command": "/path/to/mcp", "args": ["serve", "/path/to/folder"]}`. It
-  reads the tool groups from `.mcp/config.json` (`"groups": [...]`), or, for
-  a folder set up by an older `mcp add`, from the tools in its `server.py`.
+  `server.py`, with the same descriptions. The apps start it; `mcp add`
+  writes the entry:
+  `{"command": "/path/to/mcp", "args": ["serve", "/path/to/folder"], "env": {"MCP_ADD": "1"}}`.
+  It reads the tool groups from `.mcp/config.json` (`"groups": [...]`), or,
+  for a folder set up by an older `mcp add`, from the tools in its
+  `server.py`.
+- Servers set up by an older `mcp add` are switched to the built-in server
+  by `mcp add` in the folder, without asking, or by `mcp status` (asks). The
+  tool groups are kept, every app that ran the old `server.py` is updated,
+  and the file is kept as `.mcp/server.py.old`. A `server.py` with tools of
+  your own stays on Python; one with only part of a group is asked about.
+- `mcp status` offers to point servers at the `mcp` you run when the one
+  they start has moved (**mcp not found**).
+- `mcp status` and `mcp remove` leave entries for the other side of WSL
+  alone (shown with `·`) instead of calling them stale.
+- The server finds `go`, `git` and other commands in the usual install
+  folders (`/usr/local/go/bin`, `~/go/bin`, `~/.local/bin`, …) when the app
+  starts it without a login shell's `PATH`, as `wsl.exe -e` does.
 - The built-in server refuses to write inside `.mcp/` as well as `.git/`,
   also through symlinks inside the folder, so a server with write tools
   can't give itself more tools.
@@ -27,7 +42,32 @@ All notable changes to `mcp` are listed here. The format follows
 
 ### Changed
 
+- `mcp add` writes `.mcp/config.json` in a new format,
+  `{"version": 2, "name": ..., "groups": [...]}`, and no `server.py`.
+- `mcp add` can be run again any time: it only adds tool groups (`-w`),
+  never takes them away, and no longer asks to overwrite `server.py`. An
+  entry that is already this folder's server is updated without asking and
+  keeps fields the app added (such as Antigravity's `"disabled": true`).
+- A folder with a `.mcp/` that no app on this machine uses yet (a cloned
+  repo, say) is set up read-only, unless `-w` is given. This holds with `-y`
+  too.
+- `mcp status` shows each server's folder (column **Folder**, was
+  **Script**), and asks about cleanup, moved binaries and Python servers
+  one at a time.
+- `install.ps1`: no longer checks for Python. When `mcp.exe` is running
+  (the apps keep `mcp serve` running), it is moved aside so the update can
+  go ahead; the apps use the new version after a restart.
 - Go 1.24 or newer is needed to build (`os.Root`).
+
+### Removed
+
+- The generated Python server (`.mcp/server.py`) and the Python check and
+  `pip install "mcp<2"` in `mcp add`.
+
+### Fixed
+
+- `mcp status` on Windows no longer offers to delete servers that were set
+  up from WSL (and the other way round) as "script missing".
 
 ## [0.2.0] - 2026-12-15
 
