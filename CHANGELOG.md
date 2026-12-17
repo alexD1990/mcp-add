@@ -6,7 +6,13 @@ All notable changes to `mcp` are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
 The server is now built into `mcp`. Python is no longer needed.
+
+Tested on Linux, macOS (CI), WSL (Ubuntu 22.04) and Windows 11 without
+WSL, with Claude Desktop and Antigravity, including moving three existing
+Python servers to the built-in one.
 
 ### Added
 
@@ -72,9 +78,7 @@ The server is now built into `mcp`. Python is no longer needed.
   or `>`) or as UTF-8 with a byte order mark are read and searched as text,
   and `edit_file` writes them back in the same encoding. Before, they came
   out with a stray character and a null between every letter, and
-  `search_content` skipped them. *(since 0.3.0-rc.1)*
-- `mcp status` lines up the notes after the folder column and puts a blank
-  line before the `·` legend. *(since 0.3.0-rc.1)*
+  `search_content` skipped them.
 - The install scripts' warning about another `mcp` on `PATH` links to the
   README's Troubleshooting section, which now also says how to remove the
   MCP Python SDK's `mcp` if you only had it for an older `mcp`.
@@ -147,6 +151,7 @@ and in WSL against the Windows apps.
   offer to clean up.
 - Install script for Linux, macOS and WSL.
 
-[Unreleased]: https://github.com/alexD1990/mcp-add/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/alexD1990/mcp-add/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/alexD1990/mcp-add/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/alexD1990/mcp-add/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/alexD1990/mcp-add/releases/tag/v0.1.0
