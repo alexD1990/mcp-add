@@ -310,15 +310,15 @@ func TestAddTargets(t *testing.T) {
 	_, claude, ag := twoClients(t)
 	u := testUI("")
 
-	ts, err := u.addTargets(Options{Client: "claude"})
+	ts, err := u.addTargets(Options{Client: "claude"}, "")
 	if err != nil || len(ts) != 1 || ts[0].c != ClaudeDesktop || ts[0].path != claude {
 		t.Errorf("claude: %v %v", ts, err)
 	}
-	ts, err = u.addTargets(Options{Client: "antigravity"})
+	ts, err = u.addTargets(Options{Client: "antigravity"}, "")
 	if err != nil || len(ts) != 1 || ts[0].path != ag {
 		t.Errorf("antigravity: %v %v", ts, err)
 	}
-	ts, err = u.addTargets(Options{Client: "all"})
+	ts, err = u.addTargets(Options{Client: "all"}, "")
 	if err != nil || len(ts) != 2 {
 		t.Errorf("all: %v %v", ts, err)
 	}
@@ -341,7 +341,7 @@ func TestAddTargetsAsksWhenBothAreInstalled(t *testing.T) {
 	for _, c := range cases {
 		var out strings.Builder
 		u := NewUI(strings.NewReader(c.input), &out, c.yes)
-		ts, err := u.addTargets(Options{})
+		ts, err := u.addTargets(Options{}, "")
 		if err != nil {
 			t.Fatalf("%q: %v", c.input, err)
 		}
@@ -362,7 +362,7 @@ func TestAddTargetsUsesTheOnlyApp(t *testing.T) {
 	h := fakeHome(t)
 	mkdir(t, filepath.Join(h, ".gemini", "config"))
 	var out strings.Builder
-	ts, err := NewUI(strings.NewReader(""), &out, false).addTargets(Options{})
+	ts, err := NewUI(strings.NewReader(""), &out, false).addTargets(Options{}, "")
 	if err != nil || len(ts) != 1 || ts[0].c != Antigravity {
 		t.Fatalf("got %v %v", ts, err)
 	}
@@ -390,7 +390,7 @@ func TestAddRefusesBroadFolders(t *testing.T) {
 
 func TestAddTargetsAllNeedsAClient(t *testing.T) {
 	fakeHome(t)
-	_, err := testUI("").addTargets(Options{Client: "all"})
+	_, err := testUI("").addTargets(Options{Client: "all"}, "")
 	if err == nil || !strings.Contains(err.Error(), "found neither Claude Desktop nor Antigravity") ||
 		!strings.Contains(err.Error(), "Start the app at least once") {
 		t.Errorf("want a helpful error when no client is installed, got %v", err)
@@ -398,5 +398,33 @@ func TestAddTargetsAllNeedsAClient(t *testing.T) {
 	_, err = manageTargets(Options{Client: "antigravity"})
 	if err == nil || !strings.Contains(err.Error(), "Antigravity config not found") {
 		t.Errorf("single client: got %v", err)
+	}
+}
+
+func TestWSLMultiUserPicksMatchingUser(t *testing.T) {
+	setWSL(t, "Ubuntu-22.04")
+	h := fakeHome(t)
+	users := filepath.Join(h, "win-users")
+	old := wslUsersGlob
+	wslUsersGlob = filepath.Join(users, "*")
+	t.Cleanup(func() { wslUsersGlob = old })
+
+	for _, name := range []string{"Public", "Default", "anna", "ole"} {
+		cfg := filepath.Join(users, name, ".gemini", "config", "mcp_config.json")
+		mkdir(t, filepath.Dir(cfg))
+		writeFile(t, cfg, `{"mcpServers":{}}`)
+	}
+	t.Setenv("USER", "ole")
+	got, ok := Antigravity.Find()
+	want := filepath.Join(users, "ole", ".gemini", "config", "mcp_config.json")
+	if !ok || got != want {
+		t.Errorf("Find() = %q %v, want %q", got, ok, want)
+	}
+
+	// System folders are never chosen even if no user matches $USER.
+	_ = os.RemoveAll(filepath.Join(users, "anna"))
+	_ = os.RemoveAll(filepath.Join(users, "ole"))
+	if p, ok := Antigravity.Find(); ok {
+		t.Errorf("system user folders should be skipped, got %q", p)
 	}
 }

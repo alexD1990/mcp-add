@@ -134,11 +134,15 @@ func statusEntry(e Entry) (row statusRow, stale, moved, old bool) {
 		}
 		row.groups = GroupTools(ParseTools(string(src)))
 		row.mode = ServerMode(row.groups)
-		if _, _, kind := classifyLegacy(string(src)); kind == legacyClean {
+		switch _, _, kind := classifyLegacy(string(src)); kind {
+		case legacyClean:
 			row.note = "Python (old)"
 			return row, false, false, true
+		case legacyIncomplete:
+			row.note = "Python, partial tool group"
+		default:
+			row.note = "Python, has tools of its own"
 		}
-		row.note = "Python, has tools of its own"
 		return row, false, false, false
 	case kindServe:
 		if !dirExists(e.Dir) {
@@ -191,7 +195,7 @@ func Status(opts Options, u *UI) error {
 		}
 		s := section{t: t}
 		for _, e := range refs {
-			if e.isFor(dir) {
+			if e.isForAnySide(dir) {
 				localRegistered = true
 			}
 			row, stale, moved, isOld := statusEntry(e)
@@ -203,7 +207,13 @@ func Status(opts Options, u *UI) error {
 				s.moved = append(s.moved, e)
 			}
 			if isOld {
-				old[e.Dir] = localName(e.Dir)
+				name := e.Name
+				if l, err := readLocal(e.Dir); err == nil && l.Name != "" {
+					name = l.Name
+				} else if name == "" {
+					name = localName(e.Dir)
+				}
+				old[e.Dir] = name
 			}
 		}
 		sections = append(sections, s)
@@ -348,6 +358,22 @@ func Status(opts Options, u *UI) error {
 			u.Printf("  - %s  %s\n", u.Bold(old[d]), u.Dim(d))
 		}
 		if u.Confirm("Switch them to the built-in server?", false) {
+			// Update both selected sections and any other installed apps that
+			// ran the retired server.py, deduplicated by config path.
+			allTargets := make([]target, 0, len(sections)+len(Clients))
+			seenPath := map[string]bool{}
+			for _, s := range sections {
+				if !seenPath[s.t.path] {
+					seenPath[s.t.path] = true
+					allTargets = append(allTargets, s.t)
+				}
+			}
+			for _, t := range detected(Clients) {
+				if !seenPath[t.path] {
+					seenPath[t.path] = true
+					allTargets = append(allTargets, t)
+				}
+			}
 			for _, d := range dirs {
 				l, err := readLocal(d)
 				if err != nil {
@@ -356,13 +382,13 @@ func Status(opts Options, u *UI) error {
 				if err := upgradeFolder(d, old[d], l.ServedGroups()); err != nil {
 					return fmt.Errorf("%s: %w", d, err)
 				}
-				for _, s := range sections {
-					n, err := repointEntries(s.t.path, d, exe)
+				for _, t := range allTargets {
+					n, err := repointEntries(t.path, d, exe)
 					if err != nil {
 						return err
 					}
 					if n > 0 {
-						changed[s.t.c] = true
+						changed[t.c] = true
 					}
 				}
 			}
@@ -370,9 +396,9 @@ func Status(opts Options, u *UI) error {
 		}
 	}
 
-	for _, s := range sections {
-		if changed[s.t.c] {
-			u.Printf("  %s to load the changes.\n", s.t.c.Reload)
+	for _, c := range Clients {
+		if changed[c] {
+			u.Printf("  %s to load the changes.\n", c.Reload)
 		}
 	}
 	return nil

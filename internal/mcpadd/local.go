@@ -211,7 +211,7 @@ func repointEntries(path, dir, exe string) (int, error) {
 	servers, _ := cfg[rootKey].(map[string]any)
 	n := 0
 	for name, raw := range servers {
-		if e, ours := parseEntry(name, raw); ours && e.isFor(dir) {
+		if e, ours := parseEntry(name, raw); ours && e.isForHere(dir) {
 			servers[name] = mergeEntry(raw, serveEntry(exe, dir, path))
 			n++
 		}
