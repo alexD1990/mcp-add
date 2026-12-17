@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -312,4 +314,166 @@ func TestCommandsOutsidePathAreFound(t *testing.T) {
 	if r := s.run(context.Background(), time.Minute, nil, "still-missing-xyz"); r.Text != "Error: command not found: still-missing-xyz" {
 		t.Errorf("%+v", r)
 	}
+}
+
+func TestGitCommitIgnoresPreStagedAndChecksSubdirs(t *testing.T) {
+	dir := gitRepo(t)
+	writeFiles(t, dir, map[string]string{
+		"secret.env": "API_KEY=123\n",
+		"README.md":  "hi\nupdated\n",
+		"sub/new.go": "package sub\n",
+	})
+	// User manually stages secret.env before the model runs git_commit.
+	gitOut(t, dir, "add", "secret.env")
+
+	c := start(t, dir, allGroups)
+	text, isErr := c.call("git_commit", map[string]any{
+		"message": "only requested paths",
+		"paths":   []string{"README.md", "sub"},
+	})
+	if isErr || strings.HasPrefix(text, "exit code") {
+		t.Fatalf("git_commit failed: %q %v", text, isErr)
+	}
+	committed := gitOut(t, dir, "show", "--name-only", "--format=", "HEAD")
+	if committed != "README.md\nsub/new.go" {
+		t.Errorf("committed files = %q, want README.md and sub/new.go only", committed)
+	}
+	if staged := gitOut(t, dir, "diff", "--staged", "--name-only"); staged != "secret.env" {
+		t.Errorf("pre-staged file lost from index: %q", staged)
+	}
+
+	// Deleting a tracked file and committing it also keeps secret.env staged.
+	if err := os.Remove(filepath.Join(dir, "README.md")); err != nil {
+		t.Fatal(err)
+	}
+	if text, isErr := c.call("git_commit", map[string]any{"message": "drop readme", "paths": []string{"README.md"}}); isErr || strings.HasPrefix(text, "exit code") {
+		t.Fatalf("delete commit failed: %q %v", text, isErr)
+	}
+	if staged := gitOut(t, dir, "diff", "--staged", "--name-only"); staged != "secret.env" {
+		t.Errorf("pre-staged file lost after delete commit: %q", staged)
+	}
+
+	// A subdirectory holding .mcp or a link into .git must be refused.
+	writeFiles(t, dir, map[string]string{"sub/.mcp/evil.json": "{}"})
+	if text, isErr := c.call("git_commit", map[string]any{"message": "sneak", "paths": []string{"sub"}}); !isErr || !strings.Contains(text, "writing inside .mcp is not allowed") {
+		t.Errorf("subdir .mcp not refused: %q %v", text, isErr)
+	}
+	_ = os.RemoveAll(filepath.Join(dir, "sub", ".mcp"))
+	if os.Symlink(filepath.Join("..", ".git"), filepath.Join(dir, "sub", "gitlink")) == nil {
+		if text, isErr := c.call("git_commit", map[string]any{"message": "sneak2", "paths": []string{"sub"}}); !isErr || !strings.Contains(text, "writing inside .git is not allowed") {
+			t.Errorf("subdir symlink to .git not refused: %q %v", text, isErr)
+		}
+	}
+}
+
+func TestConcurrentGitCalls(t *testing.T) {
+	dir := gitRepo(t)
+	writeFiles(t, dir, map[string]string{"a.txt": "a\n", "b.txt": "b\n"})
+	c := start(t, dir, allGroups)
+
+	c.request(1, "tools/call", map[string]any{"name": "git_commit", "arguments": map[string]any{"message": "add a", "paths": []string{"a.txt"}}})
+	c.request(2, "tools/call", map[string]any{"name": "git_status"})
+	c.request(3, "tools/call", map[string]any{"name": "git_diff"})
+	c.request(4, "tools/call", map[string]any{"name": "git_commit", "arguments": map[string]any{"message": "add b", "paths": []string{"b.txt"}}})
+	c.request(5, "tools/call", map[string]any{"name": "git_log"})
+
+	for i := 0; i < 5; i++ {
+		m := c.recv()
+		r := field[callResult](t, m["result"])
+		if r.IsError || strings.Contains(r.Content[0].Text, "index.lock") || strings.HasPrefix(r.Content[0].Text, "exit code") {
+			t.Errorf("concurrent git call %s failed: %s", m["id"], r.Content[0].Text)
+		}
+	}
+}
+
+func TestRunCapsHugeOutput(t *testing.T) {
+	s, err := New(t.TempDir(), "x", "v", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.maxRunBytes = 2048
+
+	r := s.run(context.Background(), time.Minute, []string{"GO_WANT_HELPER_PROCESS=1"},
+		os.Args[0], "-test.run=^TestHelperProcess$", "--", "flood")
+	if r.IsError || !strings.HasSuffix(r.Text, "\n... (truncated)") {
+		t.Fatalf("expected truncated output, got isErr=%v len=%d text=%q", r.IsError, len(r.Text), r.Text)
+	}
+}
+
+func TestRunTimeoutKillsChildrenCrossPlatform(t *testing.T) {
+	dir := t.TempDir()
+	addrFile := filepath.Join(dir, "child.addr")
+	s, err := New(dir, "x", "v", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	r := s.run(context.Background(), 2*time.Second,
+		[]string{"GO_WANT_HELPER_PROCESS=1", "GO_HELPER_ADDR=" + addrFile},
+		os.Args[0], "-test.run=^TestHelperProcess$", "--", "parent")
+	if !r.IsError || !strings.Contains(r.Text, "command timed out") {
+		t.Fatalf("expected timeout error, got %+v", r)
+	}
+	raw, err := os.ReadFile(addrFile)
+	if err != nil || strings.TrimSpace(string(raw)) == "" {
+		t.Fatalf("child did not record listener address before timeout: %v", err)
+	}
+	addr := strings.TrimSpace(string(raw))
+
+	// Once the process tree is dead, the child's listener closes promptly.
+	dead := false
+	for i := 0; i < 40; i++ {
+		conn, dialErr := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if dialErr != nil {
+			dead = true
+			break
+		}
+		conn.Close()
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !dead {
+		t.Fatalf("grandchild process is still alive and listening on %s after timeout", addr)
+	}
+}
+
+func TestHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
+		return
+	}
+	var mode string
+	for i, a := range os.Args {
+		if a == "--" && i+1 < len(os.Args) {
+			mode = os.Args[i+1]
+			break
+		}
+	}
+	switch mode {
+	case "flood":
+		chunk := strings.Repeat("0123456789abcdef", 64) + "\n"
+		for i := 0; i < 64; i++ {
+			fmt.Print(chunk)
+		}
+	case "parent":
+		child := exec.Command(os.Args[0], "-test.run=^TestHelperProcess$", "--", "child")
+		child.Env = os.Environ()
+		child.Stdout = os.Stdout
+		child.Stderr = os.Stderr
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		time.Sleep(30 * time.Second)
+	case "child":
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			os.Exit(2)
+		}
+		defer ln.Close()
+		if err := os.WriteFile(os.Getenv("GO_HELPER_ADDR"), []byte(ln.Addr().String()), 0o644); err != nil {
+			os.Exit(2)
+		}
+		time.Sleep(30 * time.Second)
+	}
+	os.Exit(0)
 }

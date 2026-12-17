@@ -23,6 +23,27 @@ const maxOutput = 50_000
 // test binary started by go test, for example) before we stop waiting.
 var waitDelay = 3 * time.Second
 
+type limitedBuffer struct {
+	buf       bytes.Buffer
+	max       int
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	orig := len(p)
+	rem := b.max - b.buf.Len()
+	if rem <= 0 {
+		b.truncated = true
+		return orig, nil
+	}
+	if len(p) > rem {
+		p = p[:rem]
+		b.truncated = true
+	}
+	_, _ = b.buf.Write(p)
+	return orig, nil
+}
+
 // truncate cuts s after maxOutput characters, on a character boundary.
 func truncate(s string) string {
 	n := 0
@@ -77,10 +98,26 @@ func lookPath(name string) string {
 func (s *Server) run(ctx context.Context, timeout time.Duration, env []string, args ...string) Result {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	if s.runSem != nil {
+		select {
+		case s.runSem <- struct{}{}:
+			defer func() { <-s.runSem }()
+		case <-ctx.Done():
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return errorf("Error: command timed out after %ds: %s", int(timeout.Seconds()), strings.Join(args, " "))
+			}
+			return errorf("Error: cancelled")
+		}
+	}
 	cmd := exec.CommandContext(ctx, lookPath(args[0]), args[1:]...)
 	cmd.Dir = s.base
 	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), env...)
-	var stdout, stderr bytes.Buffer
+	limit := s.maxRunBytes
+	if limit <= 0 {
+		limit = defaultMaxRunBytes
+	}
+	stdout := limitedBuffer{max: limit}
+	stderr := limitedBuffer{max: limit}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr // stdin is the null device, never ours
 	cmd.WaitDelay = waitDelay
 	killGroup(cmd)
@@ -101,11 +138,14 @@ func (s *Server) run(ctx context.Context, timeout time.Duration, env []string, a
 	} else if err != nil {
 		return errorf("Error: %v", err)
 	}
-	out := stdout.String() + stderr.String()
+	out := stdout.buf.String() + stderr.buf.String()
 	if !utf8.ValidString(out) {
 		out = strings.ToValidUTF8(out, "\uFFFD")
 	}
 	out = truncate(strings.TrimSpace(out))
+	if (stdout.truncated || stderr.truncated) && !strings.HasSuffix(out, "\n... (truncated)") {
+		out += "\n... (truncated)"
+	}
 	switch {
 	case code != 0:
 		return textResult(fmt.Sprintf("exit code %d\n%s", code, out))
@@ -124,6 +164,8 @@ func gitStatus(ctx context.Context, s *Server, args json.RawMessage) Result {
 	if msg := decodeArgs(args, &a); msg != "" {
 		return errorf("%s", msg)
 	}
+	s.gitMu.Lock()
+	defer s.gitMu.Unlock()
 	return s.run(ctx, gitTimeout, nil, "git", "status", "-sb")
 }
 
@@ -134,6 +176,8 @@ func gitDiff(ctx context.Context, s *Server, args json.RawMessage) Result {
 	if msg := decodeArgs(args, &a); msg != "" {
 		return errorf("%s", msg)
 	}
+	s.gitMu.Lock()
+	defer s.gitMu.Unlock()
 	if a.Staged {
 		return s.run(ctx, gitTimeout, nil, "git", "diff", "--staged")
 	}
@@ -147,6 +191,8 @@ func gitLog(ctx context.Context, s *Server, args json.RawMessage) Result {
 	if msg := decodeArgs(args, &a); msg != "" {
 		return errorf("%s", msg)
 	}
+	s.gitMu.Lock()
+	defer s.gitMu.Unlock()
 	n := max(1, min(a.Count, 100))
 	return s.run(ctx, gitTimeout, nil, "git", "log", "--oneline", fmt.Sprintf("-%d", n))
 }
@@ -162,6 +208,11 @@ func gitCommit(ctx context.Context, s *Server, args json.RawMessage) Result {
 	if len(a.Paths) == 0 {
 		return errorf("Error: give at least one path to commit")
 	}
+	s.fsMu.RLock()
+	defer s.fsMu.RUnlock()
+	s.gitMu.Lock()
+	defer s.gitMu.Unlock()
+
 	rels := make([]string, len(a.Paths))
 	for i, p := range a.Paths {
 		rel, ok := cleanRel(p)
@@ -174,15 +225,25 @@ func gitCommit(ctx context.Context, s *Server, args json.RawMessage) Result {
 		if msg := s.checkWrite(rel); msg != "" {
 			return errorf("%s: %s", msg, p)
 		}
+		if fi, err := s.root.Stat(native(rel)); escapes(err) {
+			return errorf("%s: %s", errOutside, p)
+		} else if err == nil && fi.IsDir() {
+			if msg := s.checkWriteTree(rel); msg != "" {
+				return errorf("%s: %s", msg, p)
+			}
+		}
 		rels[i] = native(rel)
 	}
 	// Literal pathspecs: "*.json" or ":(top)" are names, not patterns that
 	// could pick up .mcp/ or other files the check above never saw.
-	added := s.run(ctx, gitTimeout, []string{"GIT_LITERAL_PATHSPECS=1"}, append([]string{"git", "add", "--"}, rels...)...)
+	litEnv := []string{"GIT_LITERAL_PATHSPECS=1"}
+	added := s.run(ctx, gitTimeout, litEnv, append([]string{"git", "add", "--"}, rels...)...)
 	if added.IsError || strings.HasPrefix(added.Text, "exit code") {
 		return added
 	}
-	return s.run(ctx, gitTimeout, nil, "git", "commit", "-m", a.Message)
+	// --only commits exclusively rels, leaving any other files the user had
+	// already staged in the index untouched.
+	return s.run(ctx, gitTimeout, litEnv, append([]string{"git", "commit", "--only", "-m", a.Message, "--"}, rels...)...)
 }
 
 // ── go ───────────────────────────────────────────────────────────────────────
