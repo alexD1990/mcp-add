@@ -211,7 +211,9 @@ func TestGoTools(t *testing.T) {
 	t.Setenv("GOFLAGS", "-mod=mod")
 	t.Setenv("GOTOOLCHAIN", "local")
 	c := start(t, dir, allGroups)
-	if text, isErr := c.call("go_build", nil); isErr || text != "ok" {
+	// A successful build prints nothing, or only warnings about the Go
+	// setup (GOPATH and GOROOT the same folder, for example).
+	if text, isErr := c.call("go_build", nil); isErr || strings.HasPrefix(text, "exit code") {
 		t.Errorf("build: %q", text)
 	}
 	if text, _ := c.call("go_test", nil); !strings.HasPrefix(text, "exit code 1\n") || !strings.Contains(text, "FAIL") {
