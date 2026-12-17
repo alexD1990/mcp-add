@@ -1,0 +1,241 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// Result is what a tool returns: text for the model, and whether the call
+// failed.
+type Result struct {
+	Text    string
+	IsError bool
+}
+
+func textResult(text string) Result { return Result{Text: text} }
+
+func errorf(format string, a ...any) Result {
+	return Result{Text: fmt.Sprintf(format, a...), IsError: true}
+}
+
+// Param is one argument of a tool.
+type Param struct {
+	Name     string
+	Type     string // JSON Schema type: string, boolean, integer, array
+	Items    string // element type when Type is array
+	Required bool
+	Default  any
+}
+
+// Tool is one tool, in a group.
+type Tool struct {
+	Name        string
+	Description string
+	Group       string
+	Params      []Param
+	call        func(ctx context.Context, s *Server, args json.RawMessage) Result
+}
+
+func (t *Tool) schema() map[string]any {
+	props := map[string]any{}
+	var required []string
+	for _, p := range t.Params {
+		prop := map[string]any{"type": p.Type}
+		if p.Items != "" {
+			prop["items"] = map[string]any{"type": p.Items}
+		}
+		if p.Default != nil {
+			prop["default"] = p.Default
+		}
+		props[p.Name] = prop
+		if p.Required {
+			required = append(required, p.Name)
+		}
+	}
+	s := map[string]any{"type": "object", "properties": props}
+	if len(required) > 0 {
+		s["required"] = required
+	}
+	return s
+}
+
+// Groups are the tool groups, in the order they are shown.
+var Groups = []string{"read", "write", "git", "go"}
+
+// allTools is every built-in tool, in the order the apps see them. The
+// descriptions are the ones the Python server had, so models behave the same.
+var allTools = []*Tool{
+	{
+		Name:        "read_file",
+		Description: "Read and return the contents of a file (path relative to the repo root).",
+		Group:       "read",
+		Params:      []Param{{Name: "path", Type: "string", Required: true}},
+		call:        readFile,
+	},
+	{
+		Name:        "list_directory",
+		Description: "List files and directories in a directory. Directories end with '/'.",
+		Group:       "read",
+		Params:      []Param{{Name: "path", Type: "string", Required: true}},
+		call:        listDirectory,
+	},
+	{
+		Name:        "search_content",
+		Description: "Recursively search files for query. Skips .git, .venv, dist, bin and similar.",
+		Group:       "read",
+		Params: []Param{
+			{Name: "path", Type: "string", Required: true},
+			{Name: "query", Type: "string", Required: true},
+		},
+		call: searchContent,
+	},
+	{
+		Name:        "write_file",
+		Description: "Create or overwrite a file with content. Parent directories are created.",
+		Group:       "write",
+		Params: []Param{
+			{Name: "path", Type: "string", Required: true},
+			{Name: "content", Type: "string", Required: true},
+		},
+		call: writeFile,
+	},
+	{
+		Name:        "edit_file",
+		Description: "Replace old_text with new_text in a file. old_text must occur exactly once.",
+		Group:       "write",
+		Params: []Param{
+			{Name: "path", Type: "string", Required: true},
+			{Name: "old_text", Type: "string", Required: true},
+			{Name: "new_text", Type: "string", Required: true},
+		},
+		call: editFile,
+	},
+	{
+		Name:        "git_status",
+		Description: "Show git status (short format with branch).",
+		Group:       "git",
+		call:        gitStatus,
+	},
+	{
+		Name:        "git_diff",
+		Description: "Show unstaged changes, or staged changes if staged=True.",
+		Group:       "git",
+		Params:      []Param{{Name: "staged", Type: "boolean", Default: false}},
+		call:        gitDiff,
+	},
+	{
+		Name:        "git_log",
+		Description: "Show the most recent commits.",
+		Group:       "git",
+		Params:      []Param{{Name: "count", Type: "integer", Default: 10}},
+		call:        gitLog,
+	},
+	{
+		Name:        "git_commit",
+		Description: "Stage the given paths and commit them with message. Does not push.",
+		Group:       "git",
+		Params: []Param{
+			{Name: "message", Type: "string", Required: true},
+			{Name: "paths", Type: "array", Items: "string", Required: true},
+		},
+		call: gitCommit,
+	},
+	{
+		Name:        "go_build",
+		Description: "Run 'go build ./...' in the repo.",
+		Group:       "go",
+		call:        goBuild,
+	},
+	{
+		Name:        "go_test",
+		Description: "Run 'go test ./...' in the repo.",
+		Group:       "go",
+		call:        goTest,
+	},
+}
+
+// GroupTools returns the names of the tools in group.
+func GroupTools(group string) []string {
+	var names []string
+	for _, t := range allTools {
+		if t.Group == group {
+			names = append(names, t.Name)
+		}
+	}
+	return names
+}
+
+// CompleteGroups returns the groups whose every tool is in names, and the
+// names that are in no complete group (tools of an incomplete group, or
+// tools that aren't ours).
+func CompleteGroups(names []string) (groups, rest []string) {
+	have := map[string]bool{}
+	for _, n := range names {
+		have[n] = true
+	}
+	inGroup := map[string]bool{}
+	for _, g := range Groups {
+		all := true
+		for _, n := range GroupTools(g) {
+			all = all && have[n]
+		}
+		if all {
+			groups = append(groups, g)
+			for _, n := range GroupTools(g) {
+				inGroup[n] = true
+			}
+		}
+	}
+	for _, n := range names {
+		if !inGroup[n] {
+			rest = append(rest, n)
+		}
+	}
+	return groups, rest
+}
+
+func toolsFor(groups []string) ([]*Tool, error) {
+	want := map[string]bool{}
+	for _, g := range groups {
+		known := false
+		for _, k := range Groups {
+			known = known || g == k
+		}
+		if !known {
+			return nil, fmt.Errorf("unknown tool group %q (known: %s)", g, strings.Join(Groups, ", "))
+		}
+		want[g] = true
+	}
+	var tools []*Tool
+	for _, t := range allTools {
+		if want[t.Group] {
+			tools = append(tools, t)
+		}
+	}
+	return tools, nil
+}
+
+// decodeArgs checks that the required arguments are there and decodes args
+// into v. Missing or null arguments are taken as {}. It returns an error
+// text for the model, or "".
+func decodeArgs(args json.RawMessage, v any, required ...string) string {
+	trimmed := strings.TrimSpace(string(args))
+	if trimmed == "" || trimmed == "null" {
+		args = json.RawMessage("{}")
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(args, &m); err != nil {
+		return "Error: arguments must be an object"
+	}
+	for _, r := range required {
+		if raw, ok := m[r]; !ok || strings.TrimSpace(string(raw)) == "null" {
+			return "Error: missing argument: " + r
+		}
+	}
+	if err := json.Unmarshal(args, v); err != nil {
+		return "Error: invalid arguments: " + err.Error()
+	}
+	return ""
+}

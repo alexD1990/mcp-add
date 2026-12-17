@@ -6,6 +6,29 @@ All notable changes to `mcp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `mcp serve [dir]`: a built-in MCP server in Go, so the server no longer
+  needs Python or the `mcp` package. It has the same tools as the generated
+  `server.py`, with the same descriptions. `mcp add` doesn't use it yet; to
+  try it, point an app's entry for a folder at
+  `{"command": "/path/to/mcp", "args": ["serve", "/path/to/folder"]}`. It
+  reads the tool groups from `.mcp/config.json` (`"groups": [...]`), or, for
+  a folder set up by an older `mcp add`, from the tools in its `server.py`.
+- The built-in server refuses to write inside `.mcp/` as well as `.git/`,
+  also through symlinks inside the folder, so a server with write tools
+  can't give itself more tools.
+- `git_commit` refuses `.` (the whole folder) and takes paths literally, so
+  `*.json` is a file name and not a pattern.
+- `edit_file` matches `\n` in `old_text` against files with `\r\n` line
+  endings, and keeps the file's line endings and bytes outside the edit.
+- Commands are killed with everything they started when they time out or
+  the app cancels the call.
+
+### Changed
+
+- Go 1.24 or newer is needed to build (`os.Root`).
+
 ## [0.2.0] - 2026-12-15
 
 Tested on Windows 11 (no WSL) with Claude Desktop (MSIX) and Antigravity,

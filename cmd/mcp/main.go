@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -57,6 +58,8 @@ Common flags:
   -y, --yes              Answer yes to every prompt
 
 Other:
+  mcp serve [dir]        Run the MCP server for dir over stdin/stdout. The
+                         apps start this; you don't need to run it yourself.
   mcp --version
   mcp --help
 `
@@ -75,6 +78,9 @@ func run(args []string) int {
 		return runCmd("remove", args[1:], mcpadd.Remove)
 	case "status":
 		return runCmd("status", args[1:], mcpadd.Status)
+	case "serve":
+		// Not through runCmd: stdout is for JSON-RPC only, no UI or prompts.
+		return runServe(context.Background(), args[1:], os.Stdin, os.Stdout, os.Stderr)
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return 0

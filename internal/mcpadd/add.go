@@ -64,6 +64,10 @@ func tooBroad(dir string) string {
 	return ""
 }
 
+// TooBroad says why dir is no place for a server (a drive root, a home
+// folder, the folder holding all home folders), or "" if it's fine.
+func TooBroad(dir string) string { return tooBroad(dir) }
+
 // Run scaffolds .mcp/server.py + .mcp/config.json in Dir and registers the
 // server in the selected clients (Claude Desktop by default).
 func Run(opts Options, u *UI) error {
