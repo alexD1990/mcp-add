@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,7 +18,7 @@ var version = "dev" // set with -ldflags "-X main.version=..."
 const usage = `mcp — set up local MCP servers for Claude Desktop and Antigravity, and keep them in sync
 
 Usage:
-  mcp add [flags] [dir]      Create dir/.mcp/server.py and add it to the installed
+  mcp add [flags] [dir]      Set up dir's MCP server and add it to the installed
                              apps (asks which when there are several)
   mcp remove [flags] [dir]   Remove dir's server from every client and delete dir/.mcp
   mcp status [flags] [dir]   List servers and their tools, offer to clean up
@@ -26,6 +27,8 @@ dir defaults to the current directory.
 
 add:
   By default the server is read-only: read_file, list_directory, search_content.
+  Running it again only adds tools. A server from an older mcp add (a Python
+  .mcp/server.py) is switched to the built-in one.
   -w, --write            Also add write_file, edit_file and git tools
                          (git_status, git_diff, git_log, git_commit), plus
                          go_build and go_test when the folder has a go.mod
@@ -44,8 +47,10 @@ remove:
 status:
   Lists servers made by mcp add (or apm add) in each client, with their
   tools: read, write or read/write, and "+" when there are more (git, go, ...).
-  Flags entries whose .mcp/server.py is gone, and a dir/.mcp that no
-  client knows about.
+  Flags entries whose folder or .mcp/ is gone and a dir/.mcp that no client
+  knows about, and offers to clean them up. Also offers to point servers at
+  this mcp when the one they start has moved, and to switch servers that
+  still run a Python .mcp/server.py to the built-in one.
   -v, --verbose          List every tool under each server
   --client string        Only these clients (default: every client found)
 
@@ -57,6 +62,8 @@ Common flags:
   -y, --yes              Answer yes to every prompt
 
 Other:
+  mcp serve [dir]        Run the MCP server for dir over stdin/stdout. The
+                         apps start this; you don't need to run it yourself.
   mcp --version
   mcp --help
 `
@@ -75,6 +82,9 @@ func run(args []string) int {
 		return runCmd("remove", args[1:], mcpadd.Remove)
 	case "status":
 		return runCmd("status", args[1:], mcpadd.Status)
+	case "serve":
+		// Not through runCmd: stdout is for JSON-RPC only, no UI or prompts.
+		return runServe(context.Background(), args[1:], os.Stdin, os.Stdout, os.Stderr)
 	case "-h", "--help", "help":
 		fmt.Print(usage)
 		return 0

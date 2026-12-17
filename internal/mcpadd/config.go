@@ -13,10 +13,12 @@ import (
 // ErrAborted means the user declined a prompt. Callers should exit 0.
 var ErrAborted = errors.New("aborted")
 
-// RegisterServer merges entry under name into client c's config at
-// configPath, keeping everything else in the file. Asks before replacing an
-// existing entry.
-func (u *UI) RegisterServer(c *Client, configPath, name string, entry map[string]any) error {
+// RegisterServer puts entry under name in client c's config at configPath,
+// keeping everything else in the file. When name is already our server for
+// dir (from this or an older mcp add), it is updated without asking and
+// keeps the fields the app added; anything else under that name is only
+// replaced after asking.
+func (u *UI) RegisterServer(c *Client, configPath, name, dir string, entry map[string]any) error {
 	cfg, err := readConfig(configPath)
 	if err != nil {
 		return err
@@ -31,14 +33,19 @@ func (u *UI) RegisterServer(c *Client, configPath, name string, entry map[string
 		servers = m
 	}
 
-	if _, exists := servers[name]; exists {
-		u.Warnf("'%s' is already configured in %s.", name, c.Name)
-		if !u.Confirm("Overwrite it?", false) {
-			return ErrAborted
+	if old, exists := servers[name]; exists {
+		if e, ours := parseEntry(name, old); ours && e.isFor(dir) {
+			servers[name] = mergeEntry(old, entry)
+		} else {
+			u.Warnf("'%s' is already configured in %s, for something else.", name, c.Name)
+			if !u.Confirm("Overwrite it?", false) {
+				return ErrAborted
+			}
+			servers[name] = entry
 		}
+	} else {
+		servers[name] = entry
 	}
-
-	servers[name] = entry
 	cfg[rootKey] = servers
 	return writeJSONAtomic(configPath, cfg)
 }

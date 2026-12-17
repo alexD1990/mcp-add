@@ -1,21 +1,12 @@
 package mcpadd
 
 import (
+	"fmt"
 	"os"
-	"path/filepath"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
-
-// scriptTools reads a server.py and returns its tools by group, or nil if
-// the file can't be read.
-func scriptTools(path string) []ToolGroup {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
-	return GroupTools(ParseTools(string(data)))
-}
 
 // padRight pads s with spaces to width w (counted in runes).
 func padRight(s string, w int) string {
@@ -49,9 +40,12 @@ func wrapList(items []string, width int) []string {
 
 // statusRow is one line in a status table.
 type statusRow struct {
-	name, path, problem string
-	groups              []ToolGroup
-	mode                string
+	name, path string
+	problem    string // something wrong: shown with ✗
+	note       string // worth knowing, not wrong: Python, another system
+	foreign    bool   // runs in another system (WSL or Windows); not checked
+	groups     []ToolGroup
+	mode       string
 }
 
 // statusTable prints rows with shared column widths, so the tables of
@@ -84,18 +78,24 @@ func (t statusTable) print(rows []statusRow) {
 	toolIndent := strings.Repeat(" ", 6+t.groupW+2)
 	toolW := max(20, 2+sepW-len(toolIndent))
 
-	u.Printf("\n    %s  %s  %s\n", u.Dim(padRight("Server", t.nameW)), u.Dim(padRight("Tools", t.modeW)), u.Dim("Script"))
+	u.Printf("\n    %s  %s  %s\n", u.Dim(padRight("Server", t.nameW)), u.Dim(padRight("Tools", t.modeW)), u.Dim("Folder"))
 	for i, r := range rows {
 		if t.verbose && i > 0 {
 			u.Printf("  %s\n", sep)
 		}
 		mark := u.Green("✓")
-		if r.problem != "" {
+		switch {
+		case r.problem != "":
 			mark = u.Red("✗")
+		case r.foreign:
+			mark = u.Dim("·")
 		}
 		u.Printf("  %s %s  %s  %s", mark, padRight(r.name, t.nameW), padRight(r.mode, t.modeW), u.Dim(r.path))
 		if r.problem != "" {
 			u.Printf("  %s", u.Yellow(r.problem))
+		}
+		if r.note != "" {
+			u.Printf("  %s", u.Dim(r.note))
 		}
 		u.Printf("\n")
 		if t.verbose {
@@ -112,10 +112,54 @@ func (t statusTable) print(rows []statusRow) {
 	}
 }
 
-// Status lists the servers made by mcp add / apm add in each client
-// (Claude Desktop, Antigravity) and flags those out of sync: registered but
-// the script is gone, or a local .mcp/server.py in dir that no client knows
-// about. Offers to clean up.
+// statusEntry checks one of our entries and returns its row. stale means
+// the entry can only be removed; moved means its mcp binary is gone; old
+// means it runs a server.py that the built-in server can take over.
+func statusEntry(e Entry) (row statusRow, stale, moved, old bool) {
+	row = statusRow{name: e.Name, path: e.Dir, mode: "-"}
+	if e.Foreign() {
+		row.foreign, row.note = true, "("+e.Where()+")"
+		return row, false, false, false
+	}
+	switch e.Kind {
+	case kindLegacy:
+		src, err := os.ReadFile(e.Script)
+		if err != nil {
+			row.problem = "script missing"
+			return row, true, false, false
+		}
+		row.groups = GroupTools(ParseTools(string(src)))
+		row.mode = ServerMode(row.groups)
+		if _, _, kind := classifyLegacy(string(src)); kind == legacyClean {
+			row.note = "Python (old)"
+			return row, false, false, true
+		}
+		row.note = "Python, has tools of its own"
+		return row, false, false, false
+	case kindServe:
+		if !dirExists(e.Dir) {
+			row.problem = "folder missing"
+			return row, true, false, false
+		}
+		l, err := readLocal(e.Dir)
+		if err != nil || !l.SetUp() {
+			row.problem = "not set up (no .mcp/config.json)"
+			return row, true, false, false
+		}
+		row.groups = groupTools(l.ServedGroups())
+		row.mode = ServerMode(row.groups)
+		if e.Command != "" && !fileExists(e.Command) {
+			row.problem = "mcp not found at " + e.Command
+			return row, false, true, false
+		}
+	}
+	return row, false, false, false
+}
+
+// Status lists the servers made by mcp add (and apm add) in each app,
+// flags those that are out of sync, and offers to clean up, to point
+// servers at this mcp when the one they start has moved, and to switch old
+// Python servers to the built-in one.
 func Status(opts Options, u *UI) error {
 	dir, err := resolveDir(opts.Dir)
 	if err != nil {
@@ -125,15 +169,16 @@ func Status(opts Options, u *UI) error {
 	if err != nil {
 		return err
 	}
-	localPy := filepath.Join(dir, ".mcp", "server.py")
 
 	type section struct {
 		t     target
 		rows  []statusRow
-		stale []entryRef
+		stale []string // names
+		moved []Entry
 	}
 	var sections []section
 	var all []statusRow
+	old := map[string]string{} // folder → server name, for servers still on Python
 	localRegistered := false
 	for _, t := range targets {
 		refs, err := ourServers(t.path)
@@ -141,28 +186,36 @@ func Status(opts Options, u *UI) error {
 			return err
 		}
 		s := section{t: t}
-		for _, r := range refs {
-			if samePath(r.script, localPy) {
+		for _, e := range refs {
+			if e.isFor(dir) {
 				localRegistered = true
 			}
-			if fileExists(r.script) {
-				g := scriptTools(r.script)
-				s.rows = append(s.rows, statusRow{name: r.name, path: r.script, groups: g, mode: ServerMode(g)})
-				continue
+			row, stale, moved, isOld := statusEntry(e)
+			s.rows = append(s.rows, row)
+			if stale {
+				s.stale = append(s.stale, e.Name)
 			}
-			s.stale = append(s.stale, r)
-			s.rows = append(s.rows, statusRow{name: r.name, path: r.script, problem: "script missing", mode: "-"})
+			if moved {
+				s.moved = append(s.moved, e)
+			}
+			if isOld {
+				old[e.Dir] = localName(e.Dir)
+			}
 		}
 		sections = append(sections, s)
 		all = append(all, s.rows...)
 	}
 
-	// This folder's .mcp/ when no client knows about it.
+	// This folder's .mcp/ when no app knows about it.
 	var orphanRows []statusRow
-	orphan := fileExists(localPy) && !localRegistered
+	l, _ := readLocal(dir)
+	orphan := l.SetUp() && !localRegistered
 	if orphan {
-		g := scriptTools(localPy)
-		orphanRows = []statusRow{{name: localName(dir), path: localPy, problem: "not registered in " + clientNames(targets), groups: g, mode: ServerMode(g)}}
+		g := groupTools(l.ServedGroups())
+		if l.UsesPython() {
+			g = GroupTools(ParseTools(l.Script))
+		}
+		orphanRows = []statusRow{{name: localName(dir), path: dir, problem: "not registered in " + clientNames(targets), groups: g, mode: ServerMode(g)}}
 		all = append(all, orphanRows...)
 	}
 
@@ -194,47 +247,123 @@ func Status(opts Options, u *UI) error {
 	if len(extra) > 0 && !opts.Verbose {
 		u.Printf("\n  %s\n", u.Dim("+ = more tools ("+strings.Join(extra, ", ")+"). Run mcp status -v to see them."))
 	}
+	for _, r := range all {
+		if r.foreign {
+			u.Printf("  %s\n", u.Dim("· = runs in another system (WSL or Windows); check it from there."))
+			break
+		}
+	}
 
-	nStale := 0
+	nStale, nMoved := 0, 0
 	for _, s := range sections {
 		nStale += len(s.stale)
+		nMoved += len(s.moved)
 	}
-	if nStale == 0 && !orphan {
+	if nStale == 0 && !orphan && nMoved == 0 && len(old) == 0 {
 		u.Printf("\n%s All in sync.\n", u.Green("✓"))
 		return nil
 	}
+	changed := map[*Client]bool{}
 
-	u.Printf("\n%s\n", u.Bold("Cleanup will remove:"))
-	for _, s := range sections {
-		for _, r := range s.stale {
-			u.Printf("  - %s from %s\n", u.Bold(r.name), s.t.c.Name)
+	// 1. Clean up what can't work anymore.
+	if nStale > 0 || orphan {
+		u.Printf("\n%s\n", u.Bold("Cleanup will remove:"))
+		for _, s := range sections {
+			for _, n := range s.stale {
+				u.Printf("  - %s from %s\n", u.Bold(n), s.t.c.Name)
+			}
+		}
+		if orphan {
+			u.Printf("  - %s\n", slashDir(mcpDir(dir)))
+		}
+		if u.Confirm("Cleanup?", false) {
+			for _, s := range sections {
+				if err := removeEntries(s.t.path, s.stale); err != nil {
+					return err
+				}
+				if len(s.stale) > 0 {
+					changed[s.t.c] = true
+				}
+			}
+			if orphan {
+				gone, err := removeLocal(dir)
+				if err != nil {
+					return err
+				}
+				if !gone {
+					u.Warnf(".mcp/ still has other files in it, so it was kept.")
+				}
+			}
+			u.Printf("%s Cleaned up.\n", u.Green("✓"))
 		}
 	}
-	if orphan {
-		u.Printf("  - %s\n", slashDir(filepath.Join(dir, ".mcp")))
+
+	var exe string
+	if nMoved > 0 || len(old) > 0 {
+		if exe, err = executable(); err != nil {
+			u.Warnf("%v", err)
+			nMoved, old = 0, nil
+		}
 	}
-	if !u.Confirm("Cleanup?", false) {
-		return nil // just looking is fine; not an abort
+
+	// 2. Servers that start an mcp that isn't there anymore.
+	if nMoved > 0 {
+		u.Printf("\n%s\n", u.Bold("These servers start an mcp that isn't there anymore:"))
+		for _, s := range sections {
+			for _, e := range s.moved {
+				u.Printf("  - %s in %s\n", u.Bold(e.Name), s.t.c.Name)
+			}
+		}
+		if u.Confirm("Point them to "+exe+"?", false) {
+			for _, s := range sections {
+				for _, e := range s.moved {
+					if _, err := repointEntries(s.t.path, e.Dir, exe); err != nil {
+						return err
+					}
+					changed[s.t.c] = true
+				}
+			}
+			u.Printf("%s Fixed.\n", u.Green("✓"))
+		}
+	}
+
+	// 3. Servers still on Python that the built-in server can take over.
+	if len(old) > 0 {
+		dirs := make([]string, 0, len(old))
+		for d := range old {
+			dirs = append(dirs, d)
+		}
+		sort.Strings(dirs)
+		u.Printf("\n%s\n", u.Bold("These servers still run .mcp/server.py with Python. The built-in server has\nthe same tools and needs no Python:"))
+		for _, d := range dirs {
+			u.Printf("  - %s  %s\n", u.Bold(old[d]), u.Dim(d))
+		}
+		if u.Confirm("Switch them to the built-in server?", false) {
+			for _, d := range dirs {
+				l, err := readLocal(d)
+				if err != nil {
+					return err
+				}
+				if err := upgradeFolder(d, old[d], l.ServedGroups()); err != nil {
+					return fmt.Errorf("%s: %w", d, err)
+				}
+				for _, s := range sections {
+					n, err := repointEntries(s.t.path, d, exe)
+					if err != nil {
+						return err
+					}
+					if n > 0 {
+						changed[s.t.c] = true
+					}
+				}
+			}
+			u.Printf("%s Switched. The old files are kept as .mcp/server.py.old.\n", u.Green("✓"))
+		}
 	}
 
 	for _, s := range sections {
-		if err := removeEntries(s.t.path, s.stale); err != nil {
-			return err
-		}
-	}
-	if orphan {
-		gone, err := removeLocal(dir)
-		if err != nil {
-			return err
-		}
-		if !gone {
-			u.Warnf(".mcp/ still has other files in it, so it was kept.")
-		}
-	}
-	u.Printf("\n%s Cleaned up.\n", u.Green("✓"))
-	for _, s := range sections {
-		if len(s.stale) > 0 {
-			u.Printf("  %s to drop the removed servers.\n", s.t.c.Reload)
+		if changed[s.t.c] {
+			u.Printf("  %s to load the changes.\n", s.t.c.Reload)
 		}
 	}
 	return nil

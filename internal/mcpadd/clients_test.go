@@ -1,7 +1,6 @@
 package mcpadd
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,7 +152,7 @@ func TestRegisterInNewClaudeConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := testUI("").RegisterServer(ClaudeDesktop, p, "demo", entry); err != nil {
+	if err := testUI("").RegisterServer(ClaudeDesktop, p, "demo", "/r", serve("/b/mcp", "/r")); err != nil {
 		t.Fatal(err)
 	}
 	if readJSON(t, filepath.Join(msix, "claude_desktop_config.json"))["mcpServers"].(map[string]any)["demo"] == nil {
@@ -194,29 +193,25 @@ func TestOldStringSettingIsClaudeOnly(t *testing.T) {
 }
 
 // twoClients: Claude Desktop and Antigravity both installed in a fake home,
-// with repo registered in both. Antigravity also has a stale entry.
+// with repo registered in both. Antigravity also has a stale entry and a
+// remote server.
 func twoClients(t *testing.T) (repo, claude, ag string) {
 	t.Helper()
+	setWSL(t, "")
 	h := fakeHome(t)
+	exe := fakeExe(t)
 	repo = filepath.Join(h, "repo")
 	mkdir(t, filepath.Join(repo, ".mcp"))
-	py := filepath.Join(repo, ".mcp", "server.py")
-	writeFile(t, py, ServerPy(repo, "repo", Template{}))
+	writeFile(t, filepath.Join(repo, ".mcp", "config.json"), `{"version":2,"name":"repo","groups":["read"]}`)
 
 	claude = filepath.Join(h, ".config", "Claude", "claude_desktop_config.json")
 	ag = filepath.Join(h, ".gemini", "config", "mcp_config.json")
 	mkdir(t, filepath.Dir(claude))
 	mkdir(t, filepath.Dir(ag))
-	write := func(path string, servers map[string]any) {
-		data, _ := json.Marshal(map[string]any{"mcpServers": servers})
-		writeFile(t, path, string(data))
-	}
-	write(claude, map[string]any{
-		"repo": map[string]any{"command": "python", "args": []string{py}},
-	})
-	write(ag, map[string]any{
-		"repo":   map[string]any{"command": "python", "args": []string{py}},
-		"gone":   map[string]any{"command": "python", "args": []string{filepath.Join(h, "deleted", ".mcp", "server.py")}},
+	writeConfig(t, claude, map[string]any{"repo": serve(exe, repo)})
+	writeConfig(t, ag, map[string]any{
+		"repo":   serve(exe, repo),
+		"gone":   serve(exe, filepath.Join(h, "deleted")),
 		"remote": map[string]any{"serverUrl": "https://example.com/mcp/"},
 	})
 	return repo, claude, ag
@@ -237,7 +232,7 @@ func TestStatusAcrossClients(t *testing.T) {
 	if strings.Contains(s, "This folder") {
 		t.Errorf("registered folder shown as orphan:\n%s", s)
 	}
-	servers := readJSON(t, ag)["mcpServers"].(map[string]any)
+	servers := serversIn(t, ag)
 	if servers["gone"] != nil || servers["repo"] == nil || servers["remote"] == nil {
 		t.Errorf("antigravity after cleanup: %v", servers)
 	}
@@ -279,16 +274,19 @@ func TestRemoveFromAllClients(t *testing.T) {
 			t.Errorf("output missing %q:\n%s", want, out.String())
 		}
 	}
-	if readJSON(t, claude)["mcpServers"].(map[string]any)["repo"] != nil {
+	if serversIn(t, claude)["repo"] != nil {
 		t.Error("repo still in Claude Desktop")
 	}
-	s := readJSON(t, ag)["mcpServers"].(map[string]any)
+	s := serversIn(t, ag)
 	if s["repo"] != nil || s["gone"] == nil || s["remote"] == nil {
 		t.Errorf("antigravity after remove: %v", s)
 	}
+	if dirExists(filepath.Join(repo, ".mcp")) {
+		t.Error(".mcp/ not removed")
+	}
 }
 
-func TestRemoveOneClientKeepsScriptUsedByOther(t *testing.T) {
+func TestRemoveOneClientKeepsConfigUsedByOther(t *testing.T) {
 	repo, claude, ag := twoClients(t)
 	var out strings.Builder
 	if err := Remove(Options{Dir: repo, Client: "antigravity"}, NewUI(strings.NewReader("y\n"), &out, false)); err != nil {
@@ -297,13 +295,13 @@ func TestRemoveOneClientKeepsScriptUsedByOther(t *testing.T) {
 	if !strings.Contains(out.String(), ".mcp/ is kept: Claude Desktop still uses it.") {
 		t.Errorf("output:\n%s", out.String())
 	}
-	if !fileExists(filepath.Join(repo, ".mcp", "server.py")) {
-		t.Error(".mcp/server.py deleted while Claude Desktop still uses it")
+	if !fileExists(filepath.Join(repo, ".mcp", "config.json")) {
+		t.Error(".mcp/config.json deleted while Claude Desktop still uses it")
 	}
-	if readJSON(t, ag)["mcpServers"].(map[string]any)["repo"] != nil {
+	if serversIn(t, ag)["repo"] != nil {
 		t.Error("repo still in Antigravity")
 	}
-	if readJSON(t, claude)["mcpServers"].(map[string]any)["repo"] == nil {
+	if serversIn(t, claude)["repo"] == nil {
 		t.Error("repo removed from Claude Desktop")
 	}
 }
@@ -400,17 +398,5 @@ func TestAddTargetsAllNeedsAClient(t *testing.T) {
 	_, err = manageTargets(Options{Client: "antigravity"})
 	if err == nil || !strings.Contains(err.Error(), "Antigravity config not found") {
 		t.Errorf("single client: got %v", err)
-	}
-}
-
-func TestServerEntryIsTheSameForBothClients(t *testing.T) {
-	// Antigravity reads the same {"command", "args"} shape as Claude
-	// Desktop, so status and remove recognise its entries.
-	e := serverEntry("/usr/bin/python3", "/r/.mcp/server.py", "/home/me/.gemini/config/mcp_config.json")
-	data, _ := json.Marshal(e)
-	var back any
-	_ = json.Unmarshal(data, &back)
-	if p, ok := ScriptPath(back); !ok || p != "/r/.mcp/server.py" {
-		t.Errorf("ScriptPath(%s) = %q %v", data, p, ok)
 	}
 }
