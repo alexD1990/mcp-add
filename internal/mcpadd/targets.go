@@ -54,10 +54,11 @@ func errNoClient(clients []*Client) error {
 }
 
 // addTargets returns the configs `mcp add` writes to. Without --client it
-// uses the apps that are installed: the only one, or, when there are more,
-// the ones the user picks (all of them by default). With --client all, every
-// installed app. A client named explicitly but not found is asked for.
-func (u *UI) addTargets(opts Options) ([]target, error) {
+// uses the apps where dir is already registered if any; otherwise the apps
+// that are installed: the only one, or, when there are more, the ones the
+// user picks (all of them by default). With --client all, every installed
+// app. A client named explicitly but not found is asked for.
+func (u *UI) addTargets(opts Options, dir string) ([]target, error) {
 	if strings.TrimSpace(opts.Client) == "" && opts.ConfigPath == "" {
 		found := detected(Clients)
 		switch len(found) {
@@ -66,6 +67,24 @@ func (u *UI) addTargets(opts Options) ([]target, error) {
 		case 1:
 			u.Printf("  Adding to %s (the only supported app found).\n", found[0].c.Name)
 			return found, nil
+		}
+		if dir != "" {
+			var existing []target
+			for _, t := range found {
+				refs, err := ourServers(t.path)
+				if err != nil {
+					continue
+				}
+				for _, e := range refs {
+					if e.isForHere(dir) {
+						existing = append(existing, t)
+						break
+					}
+				}
+			}
+			if len(existing) > 0 {
+				return existing, nil
+			}
 		}
 		names := make([]string, len(found))
 		for i, t := range found {

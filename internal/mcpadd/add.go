@@ -3,6 +3,7 @@ package mcpadd
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -17,10 +18,23 @@ type Options struct {
 	Verbose    bool   // status: list every tool under each server
 }
 
-// sameDir compares folder paths, ignoring case where the file system does.
+// sameDir compares folder paths, using os.SameFile when both exist (to
+// handle symlinks, macOS /var -> /private/var and Windows short names), or
+// EvalSymlinks + case rules otherwise.
 func sameDir(a, b string) bool {
+	if fiA, errA := os.Stat(a); errA == nil {
+		if fiB, errB := os.Stat(b); errB == nil {
+			return os.SameFile(fiA, fiB)
+		}
+	}
+	if r, err := filepath.EvalSymlinks(a); err == nil {
+		a = r
+	}
+	if r, err := filepath.EvalSymlinks(b); err == nil {
+		b = r
+	}
 	a, b = filepath.Clean(a), filepath.Clean(b)
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || strings.HasPrefix(a, "/mnt/") {
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" || isWSLMountPath(a) {
 		return strings.EqualFold(a, b)
 	}
 	return a == b
@@ -56,7 +70,7 @@ func tooBroad(dir string) string {
 func TooBroad(dir string) string { return tooBroad(dir) }
 
 // registeredHere reports whether an installed app (or one of targets) runs
-// dir's server.
+// dir's server (on either side of WSL).
 func registeredHere(dir string, targets []target) bool {
 	for _, t := range append(detected(Clients), targets...) {
 		refs, err := ourServers(t.path)
@@ -64,7 +78,7 @@ func registeredHere(dir string, targets []target) bool {
 			continue
 		}
 		for _, e := range refs {
-			if e.isFor(dir) {
+			if e.isForAnySide(dir) {
 				return true
 			}
 		}
@@ -99,7 +113,7 @@ func Run(opts Options, u *UI) error {
 	}
 
 	// Resolve everything that can fail or prompt before touching any files.
-	targets, err := u.addTargets(opts)
+	targets, err := u.addTargets(opts, dir)
 	if err != nil {
 		return err
 	}
@@ -220,7 +234,7 @@ func pythonFromApps(dir string) string {
 	for _, t := range detected(Clients) {
 		refs, _ := ourServers(t.path)
 		for _, e := range refs {
-			if e.Kind == kindLegacy && e.Command != "" && e.isFor(dir) {
+			if e.Kind == kindLegacy && e.Command != "" && e.isForHere(dir) {
 				return e.Command
 			}
 		}

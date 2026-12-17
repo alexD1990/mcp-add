@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
+	"time"
 )
 
 // ErrAborted means the user declined a prompt. Callers should exit 0.
@@ -34,7 +36,7 @@ func (u *UI) RegisterServer(c *Client, configPath, name, dir string, entry map[s
 	}
 
 	if old, exists := servers[name]; exists {
-		if e, ours := parseEntry(name, old); ours && e.isFor(dir) {
+		if e, ours := parseEntry(name, old); ours && e.isForHere(dir) {
 			servers[name] = mergeEntry(old, entry)
 		} else {
 			u.Warnf("'%s' is already configured in %s, for something else.", name, c.Name)
@@ -71,13 +73,46 @@ func readConfig(path string) (map[string]any, error) {
 	return cfg, nil
 }
 
+// resolveTargetPath resolves symlinks on path, including a dangling symlink
+// whose target file does not exist yet so writeJSONAtomic creates the target
+// instead of replacing the symlink.
+func resolveTargetPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+		if target, err := os.Readlink(path); err == nil {
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(path), target)
+			}
+			if parent, err := filepath.EvalSymlinks(filepath.Dir(target)); err == nil {
+				return filepath.Join(parent, filepath.Base(target))
+			}
+			return target
+		}
+	}
+	return path
+}
+
+func renameWithRetry(src, dst string) error {
+	err := os.Rename(src, dst)
+	if err == nil || runtime.GOOS != "windows" {
+		return err
+	}
+	for range 4 {
+		time.Sleep(40 * time.Millisecond)
+		if err = os.Rename(src, dst); err == nil {
+			return nil
+		}
+	}
+	return err
+}
+
 // writeJSONAtomic writes v as indented JSON via a temp file + rename, so a
 // crash never leaves a half-written client config. Keeps existing file mode
 // and writes through symlinks.
 func writeJSONAtomic(path string, v any) error {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		path = resolved
-	}
+	path = resolveTargetPath(path)
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -111,7 +146,7 @@ func writeJSONAtomic(path string, v any) error {
 	if err := os.Chmod(tmpName, mode); err != nil {
 		return fmt.Errorf("writing %s: %w", path, err)
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := renameWithRetry(tmpName, path); err != nil {
 		return fmt.Errorf("writing %s: %w", path, err)
 	}
 	return nil

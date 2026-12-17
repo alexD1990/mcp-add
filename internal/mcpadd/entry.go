@@ -118,7 +118,11 @@ func isLetter(b byte) bool { return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 
 // and remove leave it alone.
 func (e Entry) Foreign() bool {
 	if e.WSL {
-		return !IsWSL() || (e.Distro != "" && !strings.EqualFold(e.Distro, WSLDistro()))
+		if !IsWSL() {
+			return true
+		}
+		cur := WSLDistro()
+		return e.Distro != "" && cur != "" && !strings.EqualFold(e.Distro, cur)
 	}
 	if runtime.GOOS != "windows" {
 		return isWindowsPath(e.Dir)
@@ -138,22 +142,32 @@ func (e Entry) Where() string {
 }
 
 // LocalDir is the entry's folder as a path that works here: the folder
-// itself, or, inside WSL, the /mnt/<drive>/ path of a Windows folder.
+// itself, or, inside WSL, the mounted Windows drive path of a Windows folder.
 func (e Entry) LocalDir() (string, bool) {
 	if !e.Foreign() {
 		return e.Dir, true
 	}
 	if IsWSL() && !e.WSL && len(e.Dir) >= 3 && isLetter(e.Dir[0]) && e.Dir[1] == ':' {
 		rest := strings.ReplaceAll(e.Dir[2:], `\`, "/")
-		return "/mnt/" + strings.ToLower(e.Dir[:1]) + rest, true
+		return wslMountRoot() + strings.ToLower(e.Dir[:1]) + rest, true
 	}
 	return "", false
 }
 
-// isFor reports whether the entry serves dir (a local, absolute path).
-func (e Entry) isFor(dir string) bool {
+// isForHere reports whether the entry runs on this side and serves dir.
+func (e Entry) isForHere(dir string) bool {
+	return !e.Foreign() && sameDir(e.Dir, dir)
+}
+
+// isForAnySide reports whether the entry (on either side of WSL) serves dir.
+func (e Entry) isForAnySide(dir string) bool {
 	local, ok := e.LocalDir()
 	return ok && sameDir(local, dir)
+}
+
+// isFor reports whether the entry serves dir on this side.
+func (e Entry) isFor(dir string) bool {
+	return e.isForHere(dir)
 }
 
 // ScriptPath returns the .mcp/server.py path a legacy entry runs, if the
@@ -188,10 +202,15 @@ func ScriptPath(entry any) (string, bool) {
 // config on the Windows side, the app must start it through wsl.exe.
 func serveEntry(exe, dir, configPath string) map[string]any {
 	env := map[string]any{markerEnv: "1"}
-	if IsWSL() && strings.HasPrefix(configPath, "/mnt/") {
+	if IsWSL() && isWSLMountPath(configPath) {
+		args := []any{}
+		if d := WSLDistro(); d != "" {
+			args = append(args, "-d", d)
+		}
+		args = append(args, "-e", exe, "serve", dir)
 		return map[string]any{
 			"command": "wsl.exe",
-			"args":    []any{"-d", WSLDistro(), "-e", exe, "serve", dir},
+			"args":    args,
 			"env":     env,
 		}
 	}
@@ -201,10 +220,15 @@ func serveEntry(exe, dir, configPath string) map[string]any {
 // legacyEntry is the entry for a .mcp/server.py that stays on Python (one
 // with tools of its own).
 func legacyEntry(python, serverPy, configPath string) map[string]any {
-	if IsWSL() && strings.HasPrefix(configPath, "/mnt/") {
+	if IsWSL() && isWSLMountPath(configPath) {
+		args := []any{}
+		if d := WSLDistro(); d != "" {
+			args = append(args, "-d", d)
+		}
+		args = append(args, "-e", python, serverPy)
 		return map[string]any{
 			"command": "wsl.exe",
-			"args":    []any{"-d", WSLDistro(), "-e", python, serverPy},
+			"args":    args,
 		}
 	}
 	return map[string]any{"command": python, "args": []any{serverPy}}
