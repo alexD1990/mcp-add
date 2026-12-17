@@ -2,7 +2,7 @@
 
 Let Claude Desktop or Google Antigravity work with a project folder, with one command.
 
-`mcp add` puts a small MCP server in the folder and connects it to your AI apps. The AI can then read the project, and if you allow it, edit files and make git commits. Nothing outside the folder is reachable.
+`mcp add` sets up an MCP server for the folder and connects it to your AI apps. The AI can then read the project, and if you allow it, edit files and make git commits. Nothing outside the folder is reachable. The server is built into `mcp`: no Python, no packages.
 
 ## Install
 
@@ -23,8 +23,6 @@ irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex
 ```bat
 powershell -c "irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex"
 ```
-
-You also need [Python 3.10+](https://www.python.org/downloads/). On Windows, tick **Add python.exe to PATH** when you install it.
 
 ## Quick start
 
@@ -58,6 +56,8 @@ That's it. Run `mcp status` to see your servers, and `mcp remove` in the folder 
 
 All commands take a folder as the last argument, e.g. `mcp add -w ~/projects/other`.
 
+`mcp add` is safe to run again: it only adds tools (with `-w`) and never takes them away. Run it with `--client` to add a folder you already set up to another app.
+
 ### Options
 
 | Option | What it does |
@@ -75,7 +75,7 @@ All commands take a folder as the last argument, e.g. `mcp add -w ~/projects/oth
 | `write_file`, `edit_file`, `git_status`, `git_diff`, `git_log`, `git_commit` | with `-w` |
 | `go_build`, `go_test` | with `-w`, if the folder has a `go.mod` |
 
-It can't write inside `.git/`, and `git_commit` never pushes. Both apps run the same server, so they get the same tools.
+It can't write inside `.git/` or `.mcp/` (so it can't give itself more tools), `git_commit` never pushes, and it won't commit `.` (the whole folder). Both apps run the same server, so they get the same tools.
 
 `mcp add` won't run in your home folder or the root of a drive, since the AI could then read everything there.
 
@@ -83,15 +83,26 @@ It can't write inside `.git/`, and `git_commit` never pushes. Both apps run the 
 
 `mcp status` marks problems with ✗:
 
-- **script missing**: an app still has the server, but its `.mcp/` folder is gone.
+- **folder missing** / **not set up**: an app still has the server, but its folder or `.mcp/` is gone.
 - **not registered**: this folder has a server, but no app knows about it.
+- **mcp not found**: you moved or renamed `mcp`. Status offers to point the servers at the one you ran.
 
-It then asks `Cleanup? [y/N]`. Nothing changes unless you answer `y`.
+Servers made by `mcp` 0.2 or older run a Python `.mcp/server.py` and are marked **Python (old)**. Status offers to switch them to the built-in server, with the same tools; `mcp add` in the folder does it too. A `server.py` with tools you added yourself stays on Python.
+
+Each change is asked for separately (`[y/N]`). Nothing changes unless you answer `y`. Servers that run on the other side of WSL (a WSL server seen from Windows, or the other way round) are shown with `·` and left alone.
 
 ### What gets written
 
-- `.mcp/server.py` and `.mcp/config.json` in your project. Add `.mcp/` to `.gitignore`, since it holds paths for your machine only.
-- One entry in each app's config. Everything else in those files is left alone.
+- `.mcp/config.json` in your project, with the server's name and tool groups. Add `.mcp/` to `.gitignore`. If a folder comes with a `.mcp/` that no app on your machine uses yet (a cloned repo, say), `mcp add` sets it up read-only unless you add `-w`.
+- One entry in each app's config, which starts the server built into `mcp`:
+  ```json
+  "my-project": {
+    "command": "/home/you/.local/bin/mcp",
+    "args": ["serve", "/home/you/projects/my-project"],
+    "env": { "MCP_ADD": "1" }
+  }
+  ```
+  `MCP_ADD` marks the entries that `mcp status` and `mcp remove` manage. Everything else in those files is left alone, also fields the app adds to the entry.
 
 | App | Config file |
 |---|---|
@@ -104,8 +115,10 @@ From WSL, `mcp` finds the Windows apps and starts the server through `wsl.exe`.
 
 - **`mcp` is not recognized** (Windows): close the terminal and open a new one.
 - **No app found**: start the app once, then try again.
+- **The server doesn't start, or a tool fails**: look at the app's log for the server. In Claude Desktop: Settings → Developer → the server → **View logs** (on Windows the file is `%LOCALAPPDATA%\Claude\logs\mcp-server-<name>.log`). Lines from the server start with `mcp serve:`.
+- **`go_build` says `command not found: go`**: the apps start the server without your shell's `PATH`. `mcp` also looks in the usual places (`/usr/local/go/bin`, `~/go/bin`, `~/.local/bin`, …); if Go is elsewhere, link it into one of them, e.g. `sudo ln -s "$(which go)" /usr/local/bin/go`.
 - **Install problems on Windows**: see [the Windows troubleshooting guide](docs/install-windows-troubleshooting.md). You can also give it to an AI assistant with a terminal.
-- **`mcp version` prints `MCP version …`**: that's the MCP Python SDK's `mcp` command. Reinstall this one under another name with `MCP_BIN_NAME=mcp-add` (see below).
+- **`mcp version` prints `MCP version …`**, or the installer warns that another `mcp` comes first on your `PATH`: that's the MCP Python SDK's `mcp` command. If you only installed it for `mcp` 0.2 or older, remove it with `python -m pip uninstall mcp`. Otherwise, reinstall this one under another name with `MCP_BIN_NAME=mcp-add` (see below).
 
 ### Install options
 
@@ -126,6 +139,8 @@ $env:MCP_BIN_NAME = "mcp-add"; irm https://raw.githubusercontent.com/alexD1990/m
 ```
 
 Or download from the [releases page](https://github.com/alexD1990/mcp-add/releases), or `go install github.com/alexD1990/mcp-add/cmd/mcp@latest`.
+
+**Updating:** run the install command again. The apps keep using the old `mcp` until you restart them. On Windows the installer moves a running `mcp.exe` aside to replace it.
 
 **Uninstall:** run `mcp remove` in your projects, then delete `~/.local/bin/mcp`, or on Windows the folder `%LOCALAPPDATA%\Programs\mcp-add`.
 

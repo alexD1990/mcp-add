@@ -3,13 +3,16 @@ package mcpadd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/alexD1990/mcp-add/internal/mcpserver"
 )
 
 func testUI(input string) *UI { return NewUI(strings.NewReader(input), io.Discard, false) }
@@ -34,89 +37,220 @@ func writeFile(t *testing.T, path, content string) {
 	}
 }
 
-var entry = map[string]any{"command": "python", "args": []string{"/x/.mcp/server.py"}}
+func writeConfig(t *testing.T, path string, servers map[string]any) {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{"mcpServers": servers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, string(data))
+}
 
-func TestServerPyToolSets(t *testing.T) {
+func serversIn(t *testing.T, path string) map[string]any {
+	t.Helper()
+	s, _ := readJSON(t, path)["mcpServers"].(map[string]any)
+	return s
+}
+
+// legacyPy is a .mcp/server.py like older versions of mcp add wrote, with
+// the tools of groups and any extra tools (only the parts mcp reads).
+func legacyPy(groups []string, extra ...string) string {
+	var b strings.Builder
+	b.WriteString("from mcp.server.fastmcp import FastMCP\n\nmcp = FastMCP(\"x\")\n")
+	var tools []string
+	for _, g := range groups {
+		tools = append(tools, mcpserver.GroupTools(g)...)
+	}
+	for _, tool := range append(tools, extra...) {
+		fmt.Fprintf(&b, "\n\n@mcp.tool()\ndef %s() -> str:\n    return ''\n", tool)
+	}
+	b.WriteString("\n\nif __name__ == \"__main__\":\n    mcp.run()\n")
+	return b.String()
+}
+
+// fakeExe makes the mcp that entries start a file in a temp folder.
+func fakeExe(t *testing.T) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "mcp")
+	writeFile(t, p, "")
+	old := executable
+	executable = func() (string, error) { return p, nil }
+	t.Cleanup(func() { executable = old })
+	return p
+}
+
+// setWSL makes the tests run as if inside WSL distro (or not, for "").
+func setWSL(t *testing.T, distro string) {
+	t.Helper()
+	old := isWSL
+	isWSL = func() bool { return distro != "" }
+	t.Cleanup(func() { isWSL = old })
+	t.Setenv("WSL_DISTRO_NAME", distro)
+}
+
+func serve(exe, dir string) map[string]any {
+	return map[string]any{"command": exe, "args": []any{"serve", dir}, "env": map[string]any{"MCP_ADD": "1"}}
+}
+
+func legacy(dir string) map[string]any {
+	return map[string]any{"command": "/usr/bin/python3", "args": []any{filepath.Join(dir, ".mcp", "server.py")}}
+}
+
+func entryOf(t *testing.T, path, name string) Entry {
+	t.Helper()
+	raw := serversIn(t, path)[name]
+	e, ok := parseEntry(name, raw)
+	if !ok {
+		t.Fatalf("%s in %s is not ours: %v", name, path, raw)
+	}
+	return e
+}
+
+func localGroups(t *testing.T, dir string) []string {
+	t.Helper()
+	l, err := readLocal(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !l.HasConfig || l.V1 {
+		t.Fatalf("%s: no version 2 config", dir)
+	}
+	return l.Groups
+}
+
+// ── entries ──────────────────────────────────────────────────────────────────
+
+func TestParseEntry(t *testing.T) {
+	setWSL(t, "")
 	cases := []struct {
-		name    string
-		tmpl    Template
-		want    []string
-		notWant []string
+		name, entry string
+		kind        entryKind
+		dir         string
+		command     string
+		ours        bool
 	}{
-		{"read-only", Template{},
-			[]string{"def read_file(", "def list_directory(", "def search_content("},
-			[]string{"import subprocess", "def write_file(", "def edit_file(", "def git_commit(", "def go_build("}},
-		{"write", Template{Write: true},
-			[]string{"import subprocess", "def write_file(", "def edit_file(", "def git_status(", "def git_commit(", "def read_file("},
-			[]string{"def go_build("}},
-		{"write+go", Template{Write: true, Go: true},
-			[]string{"def write_file(", "def go_build(", "def go_test("}, nil},
-		{"go without write is ignored", Template{Go: true},
-			nil, []string{"def go_build(", "def write_file("}},
+		{"serve", `{"command":"/b/mcp","args":["serve","/r"],"env":{"MCP_ADD":"1"}}`, kindServe, "/r", "/b/mcp", true},
+		{"serve renamed", `{"command":"/b/mcp-add","args":["serve","/r"],"env":{"MCP_ADD":"1","X":"y"}}`, kindServe, "/r", "/b/mcp-add", true},
+		{"serve wsl", `{"command":"wsl.exe","args":["-d","Ubuntu","-e","/b/mcp","serve","/r"],"env":{"MCP_ADD":"1"}}`, kindServe, "/r", "/b/mcp", true},
+		{"serve windows", `{"command":"C:\\p\\mcp.exe","args":["serve","C:\\r"],"env":{"MCP_ADD":"1"}}`, kindServe, `C:\r`, `C:\p\mcp.exe`, true},
+		{"serve without marker", `{"command":"/b/x","args":["serve","/r"]}`, 0, "", "", false},
+		{"marker without serve", `{"command":"/b/x","args":["/r"],"env":{"MCP_ADD":"1"}}`, 0, "", "", false},
+		{"mcp add", `{"command":"/usr/bin/python3","args":["/r/.mcp/server.py"]}`, kindLegacy, "/r", "/usr/bin/python3", true},
+		{"mcp add wsl", `{"command":"wsl.exe","args":["-d","Ubuntu","-e","/usr/bin/python3","/r/.mcp/server.py"]}`, kindLegacy, "/r", "/usr/bin/python3", true},
+		{"apm add wsl", `{"command":"wsl.exe","args":["-d","Ubuntu","-e","bash","-lc","/usr/bin/python3 \"/r/my repo/.mcp/server.py\""]}`, kindLegacy, "/r/my repo", "", true},
+		{"windows", `{"command":"python","args":["C:\\r\\.mcp\\server.py"]}`, kindLegacy, `C:\r`, "python", true},
+		{"npx", `{"command":"npx","args":["-y","@modelcontextprotocol/server-github"]}`, 0, "", "", false},
+		{"other script", `{"command":"python","args":["/r/server.py"]}`, 0, "", "", false},
+		{"no args", `{"command":"node"}`, 0, "", "", false},
+		{"remote", `{"serverUrl":"https://example.com/mcp/"}`, 0, "", "", false},
 	}
 	for _, c := range cases {
-		got := ServerPy("/x", "demo", c.tmpl)
-		for _, w := range c.want {
-			if !strings.Contains(got, w) {
-				t.Errorf("%s: missing %q", c.name, w)
-			}
+		var raw any
+		if err := json.Unmarshal([]byte(c.entry), &raw); err != nil {
+			t.Fatal(err)
 		}
-		for _, w := range c.notWant {
-			if strings.Contains(got, w) {
-				t.Errorf("%s: unexpected %q", c.name, w)
-			}
-		}
-		if HasWriteTools(got) != c.tmpl.Write {
-			t.Errorf("%s: HasWriteTools mismatch", c.name)
+		e, ours := parseEntry("x", raw)
+		if ours != c.ours || e.Kind != c.kind || e.Dir != c.dir || e.Command != c.command {
+			t.Errorf("%s: got %+v %v", c.name, e, ours)
 		}
 	}
 }
 
-// TestServerPyCompiles checks every variant is valid Python (skipped without python3).
-func TestServerPyCompiles(t *testing.T) {
-	python, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 not found")
-	}
-	for _, tmpl := range []Template{{}, {Write: true}, {Write: true, Go: true}} {
-		path := filepath.Join(t.TempDir(), "server.py")
-		writeFile(t, path, ServerPy("/x", "demo", tmpl))
-		out, err := exec.Command(python, "-c",
-			"import ast,sys; ast.parse(open(sys.argv[1]).read())", path).CombinedOutput()
-		if err != nil {
-			t.Errorf("%+v: invalid Python: %s", tmpl, out)
+func TestServeEntryRoundTrip(t *testing.T) {
+	setWSL(t, "")
+	for _, cfg := range []string{"/home/me/.gemini/config/mcp_config.json", "/home/me/.config/Claude/claude_desktop_config.json"} {
+		data, _ := json.Marshal(serveEntry("/b/mcp", "/r", cfg))
+		var back any
+		_ = json.Unmarshal(data, &back)
+		e, ok := parseEntry("r", back)
+		if !ok || e.Kind != kindServe || e.Dir != "/r" || e.Command != "/b/mcp" || e.WSL {
+			t.Errorf("%s: %s → %+v", cfg, data, e)
 		}
+	}
+
+	// Inside WSL, for a config on the Windows side: through wsl.exe.
+	setWSL(t, "Ubuntu-22.04")
+	data, _ := json.Marshal(serveEntry("/b/mcp", "/r", "/mnt/c/Users/me/AppData/Roaming/Claude/claude_desktop_config.json"))
+	want := `{"args":["-d","Ubuntu-22.04","-e","/b/mcp","serve","/r"],"command":"wsl.exe","env":{"MCP_ADD":"1"}}`
+	if string(data) != want {
+		t.Errorf("wsl entry:\n got %s\nwant %s", data, want)
+	}
+	var back any
+	_ = json.Unmarshal(data, &back)
+	if e, _ := parseEntry("r", back); !e.WSL || e.Distro != "Ubuntu-22.04" || e.Foreign() || !e.isFor("/r") {
+		t.Errorf("wsl entry parsed as %+v", e)
 	}
 }
 
-func TestServerPyQuoting(t *testing.T) {
-	got := ServerPy(`C:\Users\a"b`, "demo", Template{})
-	if !strings.Contains(got, `BASE_DIR = Path("C:\\Users\\a\"b").resolve()`) {
-		t.Errorf("BASE_DIR not quoted correctly:\n%s", got)
+func TestForeignEntries(t *testing.T) {
+	parse := func(s string) Entry {
+		var raw any
+		_ = json.Unmarshal([]byte(s), &raw)
+		e, _ := parseEntry("x", raw)
+		return e
 	}
-	if !strings.Contains(got, `mcp = FastMCP("demo")`) {
-		t.Error("server name missing")
+	wslEntry := parse(`{"command":"wsl.exe","args":["-d","Ubuntu","-e","/b/mcp","serve","/home/me/r"],"env":{"MCP_ADD":"1"}}`)
+	winEntry := parse(`{"command":"python","args":["C:\\Users\\me\\r\\.mcp\\server.py"]}`)
+
+	if runtime.GOOS != "windows" {
+		setWSL(t, "Ubuntu")
+		if wslEntry.Foreign() {
+			t.Error("same distro: not foreign")
+		}
+		if !winEntry.Foreign() {
+			t.Error("Windows entry seen from WSL: foreign")
+		}
+		if d, ok := winEntry.LocalDir(); !ok || d != "/mnt/c/Users/me/r" {
+			t.Errorf("Windows folder from WSL: %q %v", d, ok)
+		}
+		setWSL(t, "Debian")
+		if !wslEntry.Foreign() || wslEntry.Where() != "WSL Ubuntu" {
+			t.Errorf("other distro: foreign=%v where=%q", wslEntry.Foreign(), wslEntry.Where())
+		}
 	}
-	if strings.Contains(got, "__BASE_DIR__") || strings.Contains(got, "__NAME__") {
-		t.Error("placeholder left in output")
+	setWSL(t, "")
+	if !wslEntry.Foreign() {
+		t.Error("wsl.exe entry outside WSL: foreign")
+	}
+	if _, ok := wslEntry.LocalDir(); ok {
+		t.Error("a WSL folder has no path outside WSL")
 	}
 }
+
+func TestMergeEntryKeepsOtherFields(t *testing.T) {
+	old := map[string]any{
+		"command": "/usr/bin/python3", "args": []any{"/r/.mcp/server.py"},
+		"disabled": true, "env": map[string]any{"TOKEN": "x"},
+	}
+	got := mergeEntry(old, serve("/b/mcp", "/r"))
+	data, _ := json.Marshal(got)
+	want := `{"args":["serve","/r"],"command":"/b/mcp","disabled":true,"env":{"MCP_ADD":"1","TOKEN":"x"}}`
+	if string(data) != want {
+		t.Errorf("got  %s\nwant %s", data, want)
+	}
+	// Back to Python (a server with its own tools): no marker left behind.
+	back := mergeEntry(got, legacy("/r"))
+	if env, _ := back["env"].(map[string]any); env[markerEnv] != nil || env["TOKEN"] != "x" {
+		t.Errorf("env after switching back: %v", back["env"])
+	}
+}
+
+// ── RegisterServer ───────────────────────────────────────────────────────────
 
 func TestRegisterCreatesMissingFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "nested", "mcp.json")
-	if err := testUI("").RegisterServer(Antigravity, path, "demo", entry); err != nil {
+	if err := testUI("").RegisterServer(Antigravity, path, "demo", "/r", serve("/b/mcp", "/r")); err != nil {
 		t.Fatal(err)
 	}
-	cfg := readJSON(t, path)
-	if _, ok := cfg["mcpServers"].(map[string]any)["demo"]; !ok {
-		t.Fatalf("entry missing: %v", cfg)
+	if serversIn(t, path)["demo"] == nil {
+		t.Fatalf("entry missing: %v", readJSON(t, path))
 	}
 }
 
 func TestRegisterPreservesOtherContent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.json")
 	writeFile(t, path, `{"theme":"dark","mcpServers":{"other":{"command":"npx"}}}`)
-	if err := testUI("").RegisterServer(ClaudeDesktop, path, "demo", entry); err != nil {
+	if err := testUI("").RegisterServer(ClaudeDesktop, path, "demo", "/r", serve("/b/mcp", "/r")); err != nil {
 		t.Fatal(err)
 	}
 	cfg := readJSON(t, path)
@@ -131,6 +265,7 @@ func TestRegisterPreservesOtherContent(t *testing.T) {
 }
 
 func TestRegisterOverwritePrompt(t *testing.T) {
+	// Something else under the same name: ask.
 	const orig = `{"mcpServers":{"demo":{"command":"old"}}}`
 	cases := []struct {
 		input   string
@@ -144,7 +279,7 @@ func TestRegisterOverwritePrompt(t *testing.T) {
 	for _, c := range cases {
 		path := filepath.Join(t.TempDir(), "c.json")
 		writeFile(t, path, orig)
-		err := testUI(c.input).RegisterServer(ClaudeDesktop, path, "demo", entry)
+		err := testUI(c.input).RegisterServer(ClaudeDesktop, path, "demo", "/r", serve("/b/mcp", "/r"))
 		if c.aborted {
 			if !errors.Is(err, ErrAborted) {
 				t.Errorf("input %q: want ErrAborted, got %v", c.input, err)
@@ -157,10 +292,33 @@ func TestRegisterOverwritePrompt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("input %q: %v", c.input, err)
 		}
-		demo := readJSON(t, path)["mcpServers"].(map[string]any)["demo"].(map[string]any)
-		if demo["command"] != "python" {
-			t.Errorf("input %q: entry not overwritten: %v", c.input, demo)
+		if e := entryOf(t, path, "demo"); e.Kind != kindServe {
+			t.Errorf("input %q: entry not overwritten: %+v", c.input, e)
 		}
+	}
+}
+
+func TestRegisterOurEntryForTheSameFolderIsUpdatedQuietly(t *testing.T) {
+	dir := t.TempDir()
+	for name, old := range map[string]map[string]any{
+		"serve":  {"command": "/old/mcp", "args": []any{"serve", dir}, "env": map[string]any{"MCP_ADD": "1"}, "disabled": true},
+		"python": {"command": "/usr/bin/python3", "args": []any{filepath.Join(dir, ".mcp", "server.py")}, "disabled": true},
+	} {
+		path := filepath.Join(t.TempDir(), "c.json")
+		writeConfig(t, path, map[string]any{"demo": old})
+		if err := testUI("").RegisterServer(Antigravity, path, "demo", dir, serve("/new/mcp", dir)); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got := serversIn(t, path)["demo"].(map[string]any)
+		if got["command"] != "/new/mcp" || got["disabled"] != true {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	// Our entry, but for another folder: ask.
+	path := filepath.Join(t.TempDir(), "c.json")
+	writeConfig(t, path, map[string]any{"demo": serve("/b/mcp", "/elsewhere")})
+	if err := testUI("").RegisterServer(Antigravity, path, "demo", dir, serve("/b/mcp", dir)); !errors.Is(err, ErrAborted) {
+		t.Errorf("other folder: want ErrAborted, got %v", err)
 	}
 }
 
@@ -168,7 +326,7 @@ func TestRegisterYesSkipsPrompt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.json")
 	writeFile(t, path, `{"mcpServers":{"demo":{"command":"old"}}}`)
 	u := NewUI(strings.NewReader(""), io.Discard, true)
-	if err := u.RegisterServer(ClaudeDesktop, path, "demo", entry); err != nil {
+	if err := u.RegisterServer(ClaudeDesktop, path, "demo", "/r", serve("/b/mcp", "/r")); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -176,7 +334,7 @@ func TestRegisterYesSkipsPrompt(t *testing.T) {
 func TestRegisterRejectsNonObjectRoot(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.json")
 	writeFile(t, path, `{"mcpServers":[]}`)
-	if err := testUI("").RegisterServer(ClaudeDesktop, path, "demo", entry); err == nil {
+	if err := testUI("").RegisterServer(ClaudeDesktop, path, "demo", "/r", serve("/b/mcp", "/r")); err == nil {
 		t.Fatal("expected error for non-object mcpServers")
 	}
 }
@@ -184,10 +342,239 @@ func TestRegisterRejectsNonObjectRoot(t *testing.T) {
 func TestRegisterRejectsInvalidJSON(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.json")
 	writeFile(t, path, `{ // comment`)
-	if err := testUI("").RegisterServer(ClaudeDesktop, path, "demo", entry); err == nil {
+	if err := testUI("").RegisterServer(ClaudeDesktop, path, "demo", "/r", serve("/b/mcp", "/r")); err == nil {
 		t.Fatal("expected parse error")
 	}
 	if data, _ := os.ReadFile(path); string(data) != `{ // comment` {
 		t.Error("invalid file was modified")
+	}
+}
+
+// ── mcp add ──────────────────────────────────────────────────────────────────
+
+// addFixture: a fake home with Claude Desktop and Antigravity installed and
+// empty configs, a project folder and a fake mcp binary.
+type addFixture struct {
+	home, repo, claude, ag, exe string
+}
+
+func newAddFixture(t *testing.T) addFixture {
+	t.Helper()
+	setWSL(t, "")
+	h := fakeHome(t)
+	f := addFixture{
+		home:   h,
+		repo:   filepath.Join(h, "projects", "repo"),
+		claude: filepath.Join(h, ".config", "Claude", "claude_desktop_config.json"),
+		ag:     filepath.Join(h, ".gemini", "config", "mcp_config.json"),
+		exe:    fakeExe(t),
+	}
+	for _, d := range []string{f.repo, filepath.Dir(f.claude), filepath.Dir(f.ag)} {
+		mkdir(t, d)
+	}
+	writeConfig(t, f.claude, map[string]any{"npx": map[string]any{"command": "npx"}})
+	writeConfig(t, f.ag, map[string]any{})
+	return f
+}
+
+func (f addFixture) add(t *testing.T, input string, opts Options) string {
+	t.Helper()
+	if opts.Dir == "" {
+		opts.Dir = f.repo
+	}
+	var out strings.Builder
+	if err := Run(opts, NewUI(strings.NewReader(input), &out, false)); err != nil {
+		t.Fatalf("mcp add %+v: %v\n%s", opts, err, out.String())
+	}
+	return out.String()
+}
+
+func TestAddNewFolder(t *testing.T) {
+	f := newAddFixture(t)
+	out := f.add(t, "", Options{Client: "all"})
+
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read"}) {
+		t.Errorf("groups %v", g)
+	}
+	if fileExists(filepath.Join(f.repo, ".mcp", "server.py")) {
+		t.Error("server.py written")
+	}
+	for _, cfg := range []string{f.claude, f.ag} {
+		e := entryOf(t, cfg, "repo")
+		if e.Kind != kindServe || e.Dir != f.repo || e.Command != f.exe {
+			t.Errorf("%s: %+v", cfg, e)
+		}
+	}
+	if serversIn(t, f.claude)["npx"] == nil {
+		t.Error("other server lost")
+	}
+	for _, want := range []string{"repo added successfully (read-only)", "mcp serve (built in, no Python needed)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestAddAgainOnlyAddsGroups(t *testing.T) {
+	f := newAddFixture(t)
+	writeFile(t, filepath.Join(f.repo, "go.mod"), "module x\n")
+	f.add(t, "", Options{Client: "claude"})
+	out := f.add(t, "", Options{Client: "claude", Write: true})
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read", "write", "git", "go"}) {
+		t.Errorf("after -w: %v", g)
+	}
+	if !strings.Contains(out, "(read + write + git + go)") || strings.Contains(out, "Overwrite") {
+		t.Errorf("output:\n%s", out)
+	}
+	// Without -w again: nothing is taken away, and nothing is asked.
+	f.add(t, "", Options{Client: "claude"})
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read", "write", "git", "go"}) {
+		t.Errorf("mcp add without -w took groups away: %v", g)
+	}
+	// Adding to the other app uses the same server.
+	f.add(t, "", Options{Client: "antigravity"})
+	if e := entryOf(t, f.ag, "repo"); e.Kind != kindServe {
+		t.Errorf("antigravity: %+v", e)
+	}
+	if g := localGroups(t, f.repo); len(g) != 4 {
+		t.Errorf("adding to another app changed groups: %v", g)
+	}
+}
+
+func TestAddUpgradesPythonServer(t *testing.T) {
+	f := newAddFixture(t)
+	mkdir(t, filepath.Join(f.repo, ".mcp", "__pycache__"))
+	writeFile(t, filepath.Join(f.repo, ".mcp", "server.py"), legacyPy([]string{"read", "write", "git"}))
+	writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"),
+		`{"version":"1.0","servers":{"proj":{"command":"/usr/bin/python3","args":["x"]}}}`)
+	old := legacy(f.repo)
+	old["disabled"] = true
+	writeConfig(t, f.claude, map[string]any{"proj": legacy(f.repo)})
+	writeConfig(t, f.ag, map[string]any{"proj": old})
+
+	out := f.add(t, "", Options{Client: "claude"}) // no -w, no questions
+
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read", "write", "git"}) {
+		t.Errorf("groups %v", g)
+	}
+	if fileExists(filepath.Join(f.repo, ".mcp", "server.py")) || !fileExists(filepath.Join(f.repo, ".mcp", "server.py.old")) {
+		t.Error("server.py should be moved to server.py.old")
+	}
+	if dirExists(filepath.Join(f.repo, ".mcp", "__pycache__")) {
+		t.Error("__pycache__ left")
+	}
+	if e := entryOf(t, f.claude, "proj"); e.Kind != kindServe {
+		t.Errorf("claude (name from the old config): %+v", e)
+	}
+	// Antigravity wasn't chosen, but ran the old server.py: updated too.
+	ag := serversIn(t, f.ag)["proj"].(map[string]any)
+	if e, _ := parseEntry("proj", ag); e.Kind != kindServe || ag["disabled"] != true {
+		t.Errorf("antigravity: %v", ag)
+	}
+	for _, want := range []string{"Switched from .mcp/server.py", "Also updated Antigravity"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestAddKeepsPythonServerWithOwnTools(t *testing.T) {
+	f := newAddFixture(t)
+	mkdir(t, filepath.Join(f.repo, ".mcp"))
+	py := legacyPy([]string{"read"}, "deploy")
+	writeFile(t, filepath.Join(f.repo, ".mcp", "server.py"), py)
+	writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"),
+		`{"version":"1.0","servers":{"repo":{"command":"/opt/py/bin/python3","args":["x"]}}}`)
+
+	out := f.add(t, "", Options{Client: "claude"})
+	e := entryOf(t, f.claude, "repo")
+	if e.Kind != kindLegacy || e.Command != "/opt/py/bin/python3" {
+		t.Errorf("entry %+v", e)
+	}
+	if data, _ := os.ReadFile(filepath.Join(f.repo, ".mcp", "server.py")); string(data) != py {
+		t.Error("server.py changed")
+	}
+	if !strings.Contains(out, "tools of its own (deploy)") {
+		t.Errorf("output:\n%s", out)
+	}
+
+	// Without a Python to use, say so instead of guessing.
+	os.Remove(filepath.Join(f.repo, ".mcp", "config.json"))
+	writeConfig(t, f.claude, map[string]any{})
+	err := Run(Options{Dir: f.repo, Client: "claude"}, testUI(""))
+	if err == nil || !strings.Contains(err.Error(), "no longer sets up Python") {
+		t.Errorf("got %v", err)
+	}
+}
+
+func TestAddAsksWhenAGroupIsIncomplete(t *testing.T) {
+	f := newAddFixture(t)
+	setup := func() {
+		tools := append(mcpserver.GroupTools("read"), mcpserver.GroupTools("write")...)
+		tools = append(tools, "git_status", "git_diff", "git_log") // no git_commit
+		writeFile(t, filepath.Join(f.repo, ".mcp", "server.py"), legacyPy(nil, tools...))
+		writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"),
+			`{"version":"1.0","servers":{"repo":{"command":"/usr/bin/python3","args":["x"]}}}`)
+		writeConfig(t, f.claude, map[string]any{"repo": legacy(f.repo)})
+	}
+	mkdir(t, filepath.Join(f.repo, ".mcp"))
+
+	setup()
+	f.add(t, "n\n", Options{Client: "claude"})
+	if e := entryOf(t, f.claude, "repo"); e.Kind != kindLegacy {
+		t.Errorf("declined: %+v", e)
+	}
+
+	setup()
+	f.add(t, "y\n", Options{Client: "claude"})
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read", "write"}) {
+		t.Errorf("accepted: groups %v (git_commit must not come back)", g)
+	}
+}
+
+func TestAddFolderWithForeignConfigIsReadOnly(t *testing.T) {
+	f := newAddFixture(t)
+	mkdir(t, filepath.Join(f.repo, ".mcp"))
+	cfg := `{"version":2,"name":"repo","groups":["read","write","git","go"]}`
+	writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"), cfg)
+
+	// -y must not turn the write tools on either.
+	var out strings.Builder
+	if err := Run(Options{Dir: f.repo, Client: "claude"}, NewUI(strings.NewReader(""), &out, true)); err != nil {
+		t.Fatal(err)
+	}
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read"}) {
+		t.Errorf("groups %v", g)
+	}
+	if !strings.Contains(out.String(), "Adding it read-only") {
+		t.Errorf("output:\n%s", out.String())
+	}
+
+	// Once an app here runs it, its groups are kept.
+	writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"), cfg)
+	f.add(t, "", Options{Client: "antigravity"})
+	if g := localGroups(t, f.repo); len(g) != 4 {
+		t.Errorf("registered folder lost groups: %v", g)
+	}
+
+	// -w keeps them.
+	f2 := newAddFixture(t)
+	mkdir(t, filepath.Join(f2.repo, ".mcp"))
+	writeFile(t, filepath.Join(f2.repo, ".mcp", "config.json"), cfg)
+	f2.add(t, "", Options{Client: "claude", Write: true})
+	if g := localGroups(t, f2.repo); !slices.Contains(g, "write") {
+		t.Errorf("-w: %v", g)
+	}
+}
+
+func TestAddNameFromFlag(t *testing.T) {
+	f := newAddFixture(t)
+	f.add(t, "", Options{Client: "claude", Name: "custom"})
+	if serversIn(t, f.claude)["custom"] == nil {
+		t.Error("entry not under --name")
+	}
+	l, _ := readLocal(f.repo)
+	if l.Name != "custom" {
+		t.Errorf("name in config: %q", l.Name)
 	}
 }

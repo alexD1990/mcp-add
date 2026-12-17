@@ -74,10 +74,22 @@ $ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very
         Expand-Archive (Join-Path $tmp $archive) -DestinationPath (Join-Path $tmp 'x') -Force
         New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
         $target = Join-Path $BinDir "$BinName.exe"
+        # Copies moved aside by earlier updates, unless still running.
+        Get-ChildItem -Path $BinDir -Filter "$BinName.exe.*.old" -ErrorAction SilentlyContinue |
+            Remove-Item -Force -ErrorAction SilentlyContinue
         try {
             Copy-Item (Join-Path $tmp 'x\mcp.exe') $target -Force
         } catch {
-            Fail "could not write $target. Is mcp running? Close it and try again."
+            # The apps keep `mcp serve` running, and a running .exe can't be
+            # overwritten, but it can be renamed. The apps use the new one
+            # after a restart.
+            try {
+                Move-Item $target "$target.$([DateTime]::Now.Ticks).old" -Force
+                Copy-Item (Join-Path $tmp 'x\mcp.exe') $target -Force
+                Write-Host 'mcp was running. Restart Claude Desktop and Antigravity to use the new version.'
+            } catch {
+                Fail "could not write $target ($($_.Exception.Message))"
+            }
         }
         Write-Host "Installed mcp $Version to $target"
     } finally {
@@ -113,17 +125,6 @@ $ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very
     if ($first -and $first.Source -ine $target) {
         Write-Host ''
         Write-Host "warning: '$BinName' on your PATH is $($first.Source), not the one just installed." -ForegroundColor Yellow
-        Write-Host "See https://github.com/$Repo#command-name-clash"
-    }
-
-    # mcp add needs Python 3.10+. The python.exe in WindowsApps is only a
-    # shortcut to the Microsoft Store, not a real Python.
-    $python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue |
-        Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -First 1
-    if (-not $python) {
-        Write-Host ''
-        Write-Host 'Python was not found. mcp add needs Python 3.10 or newer:' -ForegroundColor Yellow
-        Write-Host '  https://www.python.org/downloads/windows/'
-        Write-Host "  Tick 'Add python.exe to PATH' in the installer, then open a new terminal."
+        Write-Host "See https://github.com/$Repo#troubleshooting"
     }
 }

@@ -13,45 +13,41 @@ administrator. Everything here works as a normal user.
 ```powershell
 $PSVersionTable.PSVersion
 $env:PROCESSOR_ARCHITECTURE
-Get-Command python -All -ErrorAction SilentlyContinue | Select-Object Source
 Test-Path "$env:APPDATA\Claude"
 Test-Path "$env:USERPROFILE\.gemini"
 ```
 
-- `python` must point to a real Python 3.10+, **not** `...\WindowsApps\python.exe`
-  (that is only a link to the Microsoft Store). If missing: install from
-  https://www.python.org/downloads/windows/ with **Add python.exe to PATH**
-  ticked, then open a new PowerShell window.
+- No Python is needed: the server is built into `mcp.exe`.
 - `Claude` / `.gemini` show whether Claude Desktop and Antigravity have been
   started at least once. Start each app once if they are `False`.
 
 ## 2. Check that the release exists
 
-The version under test is a pre-release, e.g. `v0.2.0-rc.1`.
+The version under test is a pre-release, e.g. `v0.3.0-rc.2`.
 
 ```powershell
-$v = "v0.2.0-rc.1"
+$v = "v0.3.0-rc.2"
 $r = Invoke-RestMethod "https://api.github.com/repos/alexD1990/mcp-add/releases/tags/$v" -Headers @{ 'User-Agent' = 'mcp-add' }
 $r.tag_name; $r.prerelease; $r.assets.name
 ```
 
-Expect `mcp_0.2.0-rc.1_windows_amd64.zip` (or `_arm64`) and `checksums.txt`
+Expect `mcp_0.3.0-rc.2_windows_amd64.zip` (or `_arm64`) and `checksums.txt`
 in the list.
 
 ## 3. Install
 
 ```powershell
-$env:MCP_VERSION = "v0.2.0-rc.1"
+$env:MCP_VERSION = "v0.3.0-rc.2"
 irm https://raw.githubusercontent.com/alexD1990/mcp-add/dev/install.ps1 | iex
 ```
 
-Note the **`dev`** in the URL: `install.ps1` is not on `main` yet, so the
-`main` URL gives 404 until the release is final.
+Note the **`dev`** in the URL: a pre-release is tested with the install
+script from `dev`, which may have changed since the last release.
 
 Then **open a new PowerShell window** (PATH changes only reach new windows) and run:
 
 ```powershell
-mcp version     # should print: mcp 0.2.0-rc.1
+mcp version     # should print: mcp 0.3.0-rc.2
 mcp status
 ```
 
@@ -77,7 +73,7 @@ Restart Claude Desktop and Antigravity. Both should list a server named `mcp-tes
 | `Expand-Archive` error | Old PowerShell or blocked zip | Use the manual install below |
 | `mcp : The term 'mcp' is not recognized` | Old window | Open a new window, or run `& "$env:LOCALAPPDATA\Programs\mcp-add\mcp.exe" version` |
 | `mcp version` prints `MCP version ...` | The MCP Python SDK's `mcp.exe` comes first on PATH | Run the full path above, or reinstall with `$env:MCP_BIN_NAME = "mcp-add"` |
-| `python not found` / `No Python with a compatible 'mcp' package` | No real Python, or pip install failed | Install Python (step 1), then `python -m pip install "mcp<2"` |
+| A server shows **Failed** in the app | See its log | Claude Desktop: Settings → Developer → the server → **View logs**, or `%LOCALAPPDATA%\Claude\logs\mcp-server-<name>.log`. Lines from the server start with `mcp serve:` |
 | `Claude Desktop config not found` | Claude Desktop never opened, or opened without a config file | Open Claude Desktop → Settings → Developer → Edit Config, then run again |
 | `no config found for ... Antigravity` | Antigravity never started | Start Antigravity once, then run again |
 

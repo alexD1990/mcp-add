@@ -1,3 +1,3 @@
 module github.com/alexD1990/mcp-add
 
-go 1.22
+go 1.24
