@@ -159,7 +159,11 @@ func readFile(_ context.Context, s *Server, args json.RawMessage) Result {
 	if err != nil {
 		return errorf("Error: %v", err)
 	}
-	return Result{Text: strings.ToValidUTF8(string(data), "\uFFFD")}
+	text, enc := decodeText(data)
+	if enc.isUTF8() {
+		text = strings.ToValidUTF8(text, "\uFFFD")
+	}
+	return Result{Text: text}
 }
 
 func listDirectory(_ context.Context, s *Server, args json.RawMessage) Result {
@@ -249,10 +253,14 @@ func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result 
 			}
 		}
 		data, err := fs.ReadFile(fsys, p)
-		if err != nil || !utf8.Valid(data) {
+		if err != nil {
 			return nil
 		}
-		text := strings.TrimSuffix(string(data), "\n")
+		text, enc := decodeText(data)
+		if enc.isUTF8() && !utf8.ValidString(text) {
+			return nil // not text
+		}
+		text = strings.TrimSuffix(text, "\n")
 		for i, line := range strings.Split(text, "\n") {
 			line = strings.TrimSuffix(line, "\r")
 			if strings.Contains(line, a.Query) {
@@ -337,7 +345,10 @@ func editFile(_ context.Context, s *Server, args json.RawMessage) Result {
 	if err != nil {
 		return errorf("Error: %v", err)
 	}
-	text := string(data) // raw bytes: nothing outside the edit changes
+	// UTF-8 without a byte order mark is edited byte for byte, so nothing
+	// outside the edit changes. UTF-16 and UTF-8 with a byte order mark are
+	// decoded, and written back the same way.
+	text, enc := decodeText(data)
 
 	oldText, newText := a.OldText, a.NewText
 	count := strings.Count(text, oldText)
@@ -352,7 +363,7 @@ func editFile(_ context.Context, s *Server, args json.RawMessage) Result {
 	if count != 1 {
 		return errorf("Error: old_text found %d times (must be exactly 1)", count)
 	}
-	if err := s.writeAll(rel, []byte(strings.Replace(text, oldText, newText, 1))); err != nil {
+	if err := s.writeAll(rel, encodeText(strings.Replace(text, oldText, newText, 1), enc)); err != nil {
 		return errorf("Error: %v", err)
 	}
 	return textResult("Edited " + rel)

@@ -90,7 +90,11 @@ func (t statusTable) print(rows []statusRow) {
 		case r.foreign:
 			mark = u.Dim("·")
 		}
-		u.Printf("  %s %s  %s  %s", mark, padRight(r.name, t.nameW), padRight(r.mode, t.modeW), u.Dim(r.path))
+		path := r.path
+		if r.problem != "" || r.note != "" {
+			path = padRight(path, t.pathW) // so problems and notes line up
+		}
+		u.Printf("  %s %s  %s  %s", mark, padRight(r.name, t.nameW), padRight(r.mode, t.modeW), u.Dim(path))
 		if r.problem != "" {
 			u.Printf("  %s", u.Yellow(r.problem))
 		}
@@ -244,11 +248,16 @@ func Status(opts Options, u *UI) error {
 			}
 		}
 	}
+	legend := false
 	if len(extra) > 0 && !opts.Verbose {
 		u.Printf("\n  %s\n", u.Dim("+ = more tools ("+strings.Join(extra, ", ")+"). Run mcp status -v to see them."))
+		legend = true
 	}
 	for _, r := range all {
 		if r.foreign {
+			if !legend {
+				u.Printf("\n")
+			}
 			u.Printf("  %s\n", u.Dim("· = runs in another system (WSL or Windows); check it from there."))
 			break
 		}

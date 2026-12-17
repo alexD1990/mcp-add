@@ -118,7 +118,7 @@ From WSL, `mcp` finds the Windows apps and starts the server through `wsl.exe`.
 - **The server doesn't start, or a tool fails**: look at the app's log for the server. In Claude Desktop: Settings → Developer → the server → **View logs** (on Windows the file is `%LOCALAPPDATA%\Claude\logs\mcp-server-<name>.log`). Lines from the server start with `mcp serve:`.
 - **`go_build` says `command not found: go`**: the apps start the server without your shell's `PATH`. `mcp` also looks in the usual places (`/usr/local/go/bin`, `~/go/bin`, `~/.local/bin`, …); if Go is elsewhere, link it into one of them, e.g. `sudo ln -s "$(which go)" /usr/local/bin/go`.
 - **Install problems on Windows**: see [the Windows troubleshooting guide](docs/install-windows-troubleshooting.md). You can also give it to an AI assistant with a terminal.
-- **`mcp version` prints `MCP version …`**: that's the MCP Python SDK's `mcp` command. Reinstall this one under another name with `MCP_BIN_NAME=mcp-add` (see below).
+- **`mcp version` prints `MCP version …`**, or the installer warns that another `mcp` comes first on your `PATH`: that's the MCP Python SDK's `mcp` command. If you only installed it for `mcp` 0.2 or older, remove it with `python -m pip uninstall mcp`. Otherwise, reinstall this one under another name with `MCP_BIN_NAME=mcp-add` (see below).
 
 ### Install options
 

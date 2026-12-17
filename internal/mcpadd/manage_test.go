@@ -240,9 +240,26 @@ func TestStatusLeavesOtherSystemsAlone(t *testing.T) {
 		"command": "wsl.exe", "args": []any{"-d", "Ubuntu", "-e", "/home/me/.local/bin/mcp", "serve", "/home/me/x"},
 		"env": map[string]any{"MCP_ADD": "1"},
 	})
+	f.setServer(t, "wsl-other", map[string]any{
+		"command": "wsl.exe", "args": []any{"-d", "Ubuntu", "-e", "/home/me/.local/bin/mcp", "serve", "/home/me/a/much/longer/path"},
+		"env": map[string]any{"MCP_ADD": "1"},
+	})
 	out := statusOutput(t, f.opts)
 	if !regexp.MustCompile(`· wsl-repo\s+-\s+/home/me/x\s+\(WSL Ubuntu\)`).MatchString(out) {
 		t.Errorf("WSL entry not shown as another system:\n%s", out)
+	}
+	// The notes line up, and the legend has a blank line above it.
+	var cols []int
+	for _, line := range strings.Split(out, "\n") {
+		if i := strings.Index(line, "(WSL Ubuntu)"); i >= 0 {
+			cols = append(cols, utf8.RuneCountInString(line[:i]))
+		}
+	}
+	if len(cols) != 2 || cols[0] != cols[1] {
+		t.Errorf("notes not lined up (%v):\n%s", cols, out)
+	}
+	if !strings.Contains(out, "\n\n  · = runs in another system") {
+		t.Errorf("no blank line before the legend:\n%s", out)
 	}
 	if !strings.Contains(out, "All in sync") || strings.Contains(out, "Cleanup") {
 		t.Errorf("WSL entry treated as stale:\n%s", out)
