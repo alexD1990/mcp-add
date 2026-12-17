@@ -23,6 +23,9 @@ $ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very
     $Version = if ($env:MCP_VERSION) { $env:MCP_VERSION } else { 'latest' }
     $BinDir = if ($env:MCP_INSTALL_DIR) { $env:MCP_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\mcp-add' }
     $BinName = if ($env:MCP_BIN_NAME) { $env:MCP_BIN_NAME } else { 'mcp' }
+    if ($BinName.EndsWith('.exe', [StringComparison]::OrdinalIgnoreCase)) {
+        $BinName = $BinName.Substring(0, $BinName.Length - 4)
+    }
 
     function Fail([string]$Message) {
         Write-Host "error: $Message" -ForegroundColor Red
@@ -39,13 +42,24 @@ $ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very
 
     if ($Version -eq 'latest') {
         try {
-            $release = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'mcp-add-installer' }
-            $Version = $release.tag_name
+            $resp = Invoke-WebRequest "https://github.com/$Repo/releases/latest" -Method Head -UseBasicParsing
+            $finalUri = $resp.BaseResponse.ResponseUri.AbsoluteUri
+            if ($finalUri -match '/releases/tag/(v[^/?#]+)') {
+                $Version = $Matches[1]
+            }
         } catch {
-            Fail "could not find the latest release of $Repo ($($_.Exception.Message))"
         }
-        if (-not $Version) { Fail "could not find the latest release of $Repo" }
+        if ($Version -eq 'latest') {
+            try {
+                $release = Invoke-RestMethod "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ 'User-Agent' = 'mcp-add-installer' }
+                $Version = $release.tag_name
+            } catch {
+                Fail "could not find the latest release of $Repo ($($_.Exception.Message))"
+            }
+        }
+        if (-not $Version -or $Version -eq 'latest') { Fail "could not find the latest release of $Repo" }
     }
+    if ($Version -match '^[0-9]') { $Version = "v$Version" }
 
     $archive = "mcp_$($Version.TrimStart('v'))_windows_$arch.zip"
     $base = "https://github.com/$Repo/releases/download/$Version"
@@ -98,21 +112,25 @@ $ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very
 
     # Add BinDir to the user's PATH. Read and write the registry value as is,
     # so entries like %USERPROFILE%\bin stay unexpanded.
-    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
-    $userPath = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
-    $entries = @($userPath -split ';' | Where-Object { $_ })
-    $onPath = $entries | Where-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -ieq $BinDir.TrimEnd('\') }
-    if (-not $onPath) {
-        $key.SetValue('Path', (($entries + $BinDir) -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
-        # Setting and clearing a variable tells Windows the environment
-        # changed, so terminals opened from now on see the new PATH.
-        [Environment]::SetEnvironmentVariable('MCP_ADD_PATH_REFRESH', '1', 'User')
-        [Environment]::SetEnvironmentVariable('MCP_ADD_PATH_REFRESH', $null, 'User')
-        Write-Host ''
-        Write-Host "Added $BinDir to your PATH. Close this terminal window and open a new one to use '$BinName'."
-        Write-Host "Until then, use the full path: `"$target`" version"
+    $key = $null
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+        $userPath = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        $entries = @($userPath -split ';' | Where-Object { $_ })
+        $onPath = $entries | Where-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') -ieq $BinDir.TrimEnd('\') }
+        if (-not $onPath) {
+            $key.SetValue('Path', (($entries + $BinDir) -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+            # Setting and clearing a variable tells Windows the environment
+            # changed, so terminals opened from now on see the new PATH.
+            [Environment]::SetEnvironmentVariable('MCP_ADD_PATH_REFRESH', '1', 'User')
+            [Environment]::SetEnvironmentVariable('MCP_ADD_PATH_REFRESH', $null, 'User')
+            Write-Host ''
+            Write-Host "Added $BinDir to your PATH. Close this terminal window and open a new one to use '$BinName'."
+            Write-Host "Until then, use the full path: `"$target`" version"
+        }
+    } finally {
+        if ($key) { $key.Close() }
     }
-    $key.Close()
     # Appended, like in a new terminal (system PATH, then user PATH), so the
     # check below sees what a new terminal would run.
     if (-not (($env:Path -split ';') | Where-Object { $_.TrimEnd('\') -ieq $BinDir.TrimEnd('\') })) {
