@@ -53,6 +53,33 @@ func TestDecodeEncodeText(t *testing.T) {
 	}
 }
 
+func TestUTF32AndBinaryDetection(t *testing.T) {
+	// UTF-32LE starts with FF FE 00 00 and must not be mistaken for UTF-16LE.
+	utf32le := []byte{0xFF, 0xFE, 0x00, 0x00, 'h', 0x00, 0x00, 0x00}
+	if text, enc := decodeText(utf32le); enc != encUTF8 || isText(text, enc) {
+		t.Errorf("utf-32le treated as text: enc=%v text=%q", enc, text)
+	}
+	utf32be := []byte{0x00, 0x00, 0xFE, 0xFF, 0x00, 0x00, 0x00, 'h'}
+	if text, enc := decodeText(utf32be); enc != encUTF8 || isText(text, enc) {
+		t.Errorf("utf-32be treated as text: enc=%v text=%q", enc, text)
+	}
+	// ASCII with NUL bytes is valid UTF-8, yet still binary.
+	if text, enc := decodeText([]byte("needle\x00more")); isText(text, enc) {
+		t.Error("NUL bytes treated as plain text")
+	}
+	// Binary data starting with FF FE that decodes to NUL characters is rejected.
+	if text, enc := decodeText([]byte{0xFF, 0xFE, 0x01, 0x00, 0x00, 0x00}); isText(text, enc) {
+		t.Error("FF FE binary with NUL word treated as text")
+	}
+	// Real UTF-16 and UTF-8 text pass.
+	if text, enc := decodeText(utf16File("hei verden\r\n", binary.LittleEndian)); !isText(text, enc) {
+		t.Error("valid UTF-16LE rejected")
+	}
+	if text, enc := decodeText([]byte("vanlig tekst\n")); !isText(text, enc) {
+		t.Error("valid UTF-8 rejected")
+	}
+}
+
 func TestToolsReadWindowsPowerShellFiles(t *testing.T) {
 	dir := t.TempDir()
 	le := utf16File("hello\r\nverden\r\n", binary.LittleEndian)

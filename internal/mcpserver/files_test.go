@@ -382,3 +382,102 @@ func TestBaseThroughSymlink(t *testing.T) {
 		t.Errorf(".git through linked base: %q", text)
 	}
 }
+
+func TestWindowsTrailingDotsAndSpacesBlocked(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mcp/config.json": "{}", "ok.txt": "ok"})
+	c := start(t, dir, allGroups)
+
+	for _, p := range []string{
+		".git./config",
+		".mcp./config.json",
+		"sub/.mcp./secret.txt",
+		"sub/.git./hooks/pre-commit",
+		".git /config",
+		".MCP. /config.json",
+	} {
+		for _, tool := range []string{"write_file", "edit_file"} {
+			text, isErr := c.call(tool, map[string]any{
+				"path": p, "content": "bad", "old_text": "{}", "new_text": "bad",
+			})
+			if !isErr || !strings.Contains(text, "is not allowed") {
+				t.Errorf("%s(%q) = %q, %v; want not allowed", tool, p, text, isErr)
+			}
+		}
+	}
+}
+
+func TestFileSizeLimitsAndSearchBounds(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"small.txt":         "find needle here\n",
+		"big.txt":           strings.Repeat("needle\n", 100), // 700 bytes
+		"nul.bin":           "needle\x00hidden\n",
+		"utf32.bin":         "\xff\xfe\x00\x00n\x00\x00\x00",
+		"target/out.rs":     "needle in rust target",
+		"build/bundle.js":   "needle in build",
+		".next/cache.json":  "needle in next",
+		"vendor/mod/pkg.go": "needle in vendor",
+	})
+	c := start(t, dir, allGroups, func(s *Server) { s.maxFileBytes = 256 })
+
+	if text, isErr := c.call("read_file", map[string]any{"path": "small.txt"}); isErr || !strings.Contains(text, "needle") {
+		t.Errorf("small read: %q %v", text, isErr)
+	}
+	if text, isErr := c.call("read_file", map[string]any{"path": "big.txt"}); !isErr || !strings.Contains(text, "file too large") {
+		t.Errorf("big read: %q %v", text, isErr)
+	}
+	if text, isErr := c.call("edit_file", map[string]any{"path": "big.txt", "old_text": "needle", "new_text": "x"}); !isErr || !strings.Contains(text, "file too large") {
+		t.Errorf("big edit: %q %v", text, isErr)
+	}
+	if text, isErr := c.call("search_content", map[string]any{"path": ".", "query": "needle"}); isErr || text != "small.txt:1: find needle here" {
+		t.Errorf("search with bounds = %q, %v", text, isErr)
+	}
+
+	// Huge match count stops early and truncates cleanly at maxOutput.
+	manyDir := t.TempDir()
+	writeFiles(t, manyDir, map[string]string{
+		"many.txt": strings.Repeat("match-" + strings.Repeat("x", 60) + "\n", 1500),
+	})
+	c2 := start(t, manyDir, []string{"read"})
+	if text, isErr := c2.call("search_content", map[string]any{"path": ".", "query": "match-"}); isErr || !strings.HasSuffix(text, "\n... (truncated)") {
+		t.Errorf("expected truncated search output, got len=%d err=%v", len(text), isErr)
+	}
+}
+
+func TestConcurrentEditsSameFile(t *testing.T) {
+	dir := t.TempDir()
+	const n = 15
+	var lines []string
+	for i := 0; i < n; i++ {
+		lines = append(lines, "slot-"+string(rune('A'+i)))
+	}
+	writeFiles(t, dir, map[string]string{"shared.txt": strings.Join(lines, "\n") + "\n"})
+	c := start(t, dir, allGroups)
+
+	for i := 0; i < n; i++ {
+		tag := string(rune('A' + i))
+		c.request(100+i, "tools/call", map[string]any{
+			"name": "edit_file",
+			"arguments": map[string]any{
+				"path":     "shared.txt",
+				"old_text": "slot-" + tag,
+				"new_text": "done-" + tag,
+			},
+		})
+	}
+	for i := 0; i < n; i++ {
+		m := c.recv()
+		r := field[callResult](t, m["result"])
+		if r.IsError {
+			t.Errorf("edit %s failed: %s", m["id"], r.Content[0].Text)
+		}
+	}
+	got := readBack(t, dir, "shared.txt")
+	for i := 0; i < n; i++ {
+		tag := string(rune('A' + i))
+		if !strings.Contains(got, "done-"+tag) || strings.Contains(got, "slot-"+tag) {
+			t.Fatalf("lost concurrent edit for %s:\n%s", tag, got)
+		}
+	}
+}

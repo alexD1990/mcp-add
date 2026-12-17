@@ -33,6 +33,13 @@ var protocolVersions = map[string]bool{
 // can't use up all memory.
 const maxLine = 64 << 20
 
+// Default resource bounds on a Server; fields on Server so tests can lower them.
+const (
+	defaultMaxFileBytes = 16 << 20 // largest file read_file, edit_file or search_content loads
+	defaultMaxRunBytes  = 1 << 20  // max stdout or stderr buffered per external command
+	maxConcurrentRuns   = 4        // max external commands running at once
+)
+
 // JSON-RPC error codes.
 const (
 	codeParseError     = -32700
@@ -40,6 +47,11 @@ const (
 	codeMethodNotFound = -32601
 	codeInvalidParams  = -32602
 )
+
+type activeCall struct {
+	cancel    context.CancelFunc
+	cancelled bool
+}
 
 // Server serves one project folder.
 type Server struct {
@@ -50,12 +62,18 @@ type Server struct {
 	tools         []*Tool
 	log           io.Writer
 	maxLine       int
+	maxFileBytes  int64
+	maxRunBytes   int
+
+	fsMu   sync.RWMutex  // serializes file writes against reads and git_commit
+	gitMu  sync.Mutex    // serializes git commands so .git/index.lock never races
+	runSem chan struct{} // bounds concurrent external commands
 
 	outMu sync.Mutex
 	out   io.Writer
 
 	callsMu sync.Mutex
-	calls   map[string]context.CancelFunc // running tools/call by request id
+	calls   map[string][]*activeCall // running tools/call by request id
 }
 
 // New opens dir and makes a server with the tools in groups ("read",
@@ -81,8 +99,12 @@ func New(dir, name, version string, groups []string, log io.Writer) (*Server, er
 	return &Server{
 		name: name, version: version,
 		base: abs, realBase: real, root: root,
-		tools: tools, log: log, maxLine: maxLine,
-		calls: map[string]context.CancelFunc{},
+		tools: tools, log: log,
+		maxLine:      maxLine,
+		maxFileBytes: defaultMaxFileBytes,
+		maxRunBytes:  defaultMaxRunBytes,
+		runSem:       make(chan struct{}, maxConcurrentRuns),
+		calls:        map[string][]*activeCall{},
 	}, nil
 }
 
@@ -109,6 +131,8 @@ type request struct {
 	ID      json.RawMessage `json:"id,omitempty"`
 	Method  string          `json:"method"`
 	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   json.RawMessage `json:"error,omitempty"`
 }
 
 type rpcError struct {
@@ -214,7 +238,15 @@ func (s *Server) handle(ctx context.Context, line []byte, wg *sync.WaitGroup) {
 		return
 	}
 	if req.Method == "" {
-		return // a response from the client, or nothing we can answer
+		if len(req.Result) > 0 || len(req.Error) > 0 {
+			return // a response from the client: never answered
+		}
+		id := nullID
+		if len(req.ID) > 0 {
+			id = req.ID
+		}
+		s.sendError(id, codeInvalidRequest, "invalid request: missing method")
+		return
 	}
 	if len(req.ID) == 0 { // notification: never answered
 		if req.Method == "notifications/cancelled" {
@@ -293,8 +325,9 @@ func (s *Server) callTool(ctx context.Context, req request, wg *sync.WaitGroup) 
 
 	key := idKey(req.ID)
 	cctx, ccancel := context.WithCancel(ctx)
+	ac := &activeCall{cancel: ccancel}
 	s.callsMu.Lock()
-	s.calls[key] = ccancel
+	s.calls[key] = append(s.calls[key], ac)
 	s.callsMu.Unlock()
 
 	wg.Add(1)
@@ -304,10 +337,21 @@ func (s *Server) callTool(ctx context.Context, req request, wg *sync.WaitGroup) 
 		res := s.safeCall(cctx, tool, p.Arguments)
 
 		s.callsMu.Lock()
-		_, still := s.calls[key]
-		delete(s.calls, key)
+		list := s.calls[key]
+		for i, c := range list {
+			if c == ac {
+				list = append(list[:i], list[i+1:]...)
+				break
+			}
+		}
+		if len(list) == 0 {
+			delete(s.calls, key)
+		} else {
+			s.calls[key] = list
+		}
+		cancelled := ac.cancelled
 		s.callsMu.Unlock()
-		if !still {
+		if cancelled {
 			return // the client cancelled it: no response
 		}
 		s.sendResult(req.ID, map[string]any{
@@ -337,11 +381,14 @@ func (s *Server) cancelCall(params json.RawMessage) {
 	}
 	key := idKey(p.RequestID)
 	s.callsMu.Lock()
-	cancel, ok := s.calls[key]
+	list := s.calls[key]
 	delete(s.calls, key)
+	for _, ac := range list {
+		ac.cancelled = true
+	}
 	s.callsMu.Unlock()
-	if ok {
-		cancel()
+	for _, ac := range list {
+		ac.cancel()
 	}
 }
 

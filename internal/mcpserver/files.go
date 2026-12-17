@@ -20,6 +20,18 @@ const errOutside = "Error: path is outside BASE_DIR"
 var skipDirs = map[string]bool{
 	".git": true, ".venv": true, "venv": true, "node_modules": true,
 	"dist": true, "bin": true, "__pycache__": true,
+	"target": true, "build": true, "out": true, ".next": true,
+	".nuxt": true, "vendor": true, "coverage": true, ".cache": true,
+	".terraform": true,
+}
+
+var errSearchLimit = errors.New("search output limit reached")
+
+func (s *Server) fileLimit() int64 {
+	if s.maxFileBytes > 0 {
+		return s.maxFileBytes
+	}
+	return defaultMaxFileBytes
 }
 
 // cleanRel turns a path argument into a clean, slash-separated path relative
@@ -88,6 +100,9 @@ func (s *Server) checkWrite(rel string) string {
 
 func blockedParts(parts []string) string {
 	for _, p := range parts {
+		// Windows strips trailing dots and spaces from path segments, so
+		// ".mcp." or ".git " on a new path would otherwise resolve to .mcp/.git.
+		p = strings.TrimRight(p, ". ")
 		switch {
 		case strings.EqualFold(p, ".git"):
 			return "Error: writing inside .git is not allowed"
@@ -96,6 +111,31 @@ func blockedParts(parts []string) string {
 		}
 	}
 	return ""
+}
+
+// checkWriteTree verifies that an existing directory rel holds no .git, .mcp
+// or symlink escaping BASE_DIR or pointing into .git or .mcp.
+func (s *Server) checkWriteTree(rel string) string {
+	var problem string
+	fsys := s.root.FS()
+	_ = fs.WalkDir(fsys, rel, func(p string, d fs.DirEntry, err error) error {
+		if escapes(err) {
+			problem = errOutside
+			return fs.SkipAll
+		}
+		if msg := s.checkWrite(p); msg != "" {
+			problem = msg
+			return fs.SkipAll
+		}
+		if err == nil && d.Type()&fs.ModeSymlink != 0 {
+			if _, serr := fs.Stat(fsys, p); escapes(serr) {
+				problem = errOutside
+				return fs.SkipAll
+			}
+		}
+		return nil
+	})
+	return problem
 }
 
 func (s *Server) readAll(rel string) ([]byte, error) {
@@ -148,12 +188,18 @@ func readFile(_ context.Context, s *Server, args json.RawMessage) Result {
 	if !ok {
 		return errorf(errOutside)
 	}
+	s.fsMu.RLock()
+	defer s.fsMu.RUnlock()
+
 	fi, err := s.root.Stat(native(rel))
 	if escapes(err) {
 		return errorf(errOutside)
 	}
 	if err != nil || !fi.Mode().IsRegular() {
 		return errorf("Error: not a file: %s", a.Path)
+	}
+	if limit := s.fileLimit(); fi.Size() > limit {
+		return errorf("Error: file too large (%d bytes, max %d): %s", fi.Size(), limit, a.Path)
 	}
 	data, err := s.readAll(rel)
 	if err != nil {
@@ -177,6 +223,9 @@ func listDirectory(_ context.Context, s *Server, args json.RawMessage) Result {
 	if !ok {
 		return errorf(errOutside)
 	}
+	s.fsMu.RLock()
+	defer s.fsMu.RUnlock()
+
 	fsys := s.root.FS()
 	fi, err := fs.Stat(fsys, rel)
 	if escapes(err) {
@@ -218,6 +267,9 @@ func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result 
 	if !ok {
 		return errorf(errOutside)
 	}
+	s.fsMu.RLock()
+	defer s.fsMu.RUnlock()
+
 	fsys := s.root.FS()
 	fi, err := fs.Stat(fsys, rel)
 	if escapes(err) {
@@ -232,7 +284,9 @@ func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result 
 		}
 	}
 
+	limit := s.fileLimit()
 	var hits []string
+	totalRunes := 0
 	err = fs.WalkDir(fsys, rel, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -246,25 +300,52 @@ func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result 
 			}
 			return nil
 		}
+		var info fs.FileInfo
 		if !d.Type().IsRegular() { // a symlink: only to a file inside the folder
-			fi, err := fs.Stat(fsys, p)
-			if err != nil || !fi.Mode().IsRegular() {
+			info, err = fs.Stat(fsys, p)
+			if err != nil || !info.Mode().IsRegular() {
 				return nil
 			}
+		} else {
+			info, err = d.Info()
+			if err != nil {
+				return nil
+			}
+		}
+		if info.Size() > limit {
+			return nil
 		}
 		data, err := fs.ReadFile(fsys, p)
 		if err != nil {
 			return nil
 		}
 		text, enc := decodeText(data)
-		if enc.isUTF8() && !utf8.ValidString(text) {
-			return nil // not text
+		if !isText(text, enc) || len(text) == 0 {
+			return nil
 		}
-		text = strings.TrimSuffix(text, "\n")
-		for i, line := range strings.Split(text, "\n") {
+		rem := strings.TrimSuffix(text, "\n")
+		for lineNo := 1; ; lineNo++ {
+			var line string
+			idx := strings.IndexByte(rem, '\n')
+			if idx >= 0 {
+				line, rem = rem[:idx], rem[idx+1:]
+			} else {
+				line = rem
+			}
 			line = strings.TrimSuffix(line, "\r")
 			if strings.Contains(line, a.Query) {
-				hits = append(hits, fmt.Sprintf("%s:%d: %s", p, i+1, line))
+				hit := fmt.Sprintf("%s:%d: %s", p, lineNo, line)
+				if len(hits) > 0 {
+					totalRunes++ // '\n'
+				}
+				totalRunes += utf8.RuneCountInString(hit)
+				hits = append(hits, hit)
+				if totalRunes > maxOutput {
+					return errSearchLimit
+				}
+			}
+			if idx < 0 {
+				break
 			}
 		}
 		return nil
@@ -272,7 +353,7 @@ func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result 
 	if ctx.Err() != nil {
 		return errorf("Error: cancelled")
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errSearchLimit) {
 		return errorf("Error: %v", err)
 	}
 	if len(hits) == 0 {
@@ -295,6 +376,9 @@ func writeFile(_ context.Context, s *Server, args json.RawMessage) Result {
 	if !ok {
 		return errorf(errOutside)
 	}
+	s.fsMu.Lock()
+	defer s.fsMu.Unlock()
+
 	if msg := s.checkWrite(rel); msg != "" {
 		return errorf("%s", msg)
 	}
@@ -308,6 +392,11 @@ func writeFile(_ context.Context, s *Server, args json.RawMessage) Result {
 			return errorf(errOutside)
 		}
 		return errorf("Error: %v", err)
+	}
+	// Re-check once parent folders exist so EvalSymlinks also resolves Windows
+	// 8.3 short names or normalized folder names on disk.
+	if msg := s.checkWrite(rel); msg != "" {
+		return errorf("%s", msg)
 	}
 	if err := s.writeAll(rel, []byte(a.Content)); err != nil {
 		if escapes(err) {
@@ -331,6 +420,9 @@ func editFile(_ context.Context, s *Server, args json.RawMessage) Result {
 	if !ok {
 		return errorf(errOutside)
 	}
+	s.fsMu.Lock()
+	defer s.fsMu.Unlock()
+
 	if msg := s.checkWrite(rel); msg != "" {
 		return errorf("%s", msg)
 	}
@@ -340,6 +432,9 @@ func editFile(_ context.Context, s *Server, args json.RawMessage) Result {
 	}
 	if err != nil || !fi.Mode().IsRegular() {
 		return errorf("Error: not a file: %s", a.Path)
+	}
+	if limit := s.fileLimit(); fi.Size() > limit {
+		return errorf("Error: file too large (%d bytes, max %d): %s", fi.Size(), limit, a.Path)
 	}
 	data, err := s.readAll(rel)
 	if err != nil {

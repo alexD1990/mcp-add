@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -478,5 +479,68 @@ func TestConcurrentCallsDontInterleave(t *testing.T) {
 		if !seen[fmt.Sprint(i)] {
 			t.Errorf("no answer for %d", i)
 		}
+	}
+}
+
+func TestDuplicateRequestIDBothAnswered(t *testing.T) {
+	gate := make(chan struct{})
+	entered := make(chan struct{}, 2)
+	n := 0
+	var mu sync.Mutex
+	c := start(t, t.TempDir(), nil, func(s *Server) {
+		s.tools = append(s.tools, &Tool{Name: "gated", call: func(_ context.Context, _ *Server, _ json.RawMessage) Result {
+			mu.Lock()
+			n++
+			first := n == 1
+			mu.Unlock()
+			entered <- struct{}{}
+			if first {
+				<-gate
+				return textResult("first")
+			}
+			return textResult("second")
+		}})
+	})
+
+	c.request(77, "tools/call", map[string]any{"name": "gated"})
+	<-entered
+	c.request(77, "tools/call", map[string]any{"name": "gated"})
+	<-entered
+	close(gate)
+
+	got := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		m := c.recv()
+		if string(m["id"]) != "77" {
+			t.Fatalf("unexpected id: %s", m["id"])
+		}
+		r := field[callResult](t, m["result"])
+		got[r.Content[0].Text] = true
+	}
+	if !got["first"] || !got["second"] {
+		t.Fatalf("lost response on duplicate id: %v", got)
+	}
+}
+
+func TestMissingMethodIsInvalidRequest(t *testing.T) {
+	c := start(t, t.TempDir(), []string{"read"})
+
+	c.sendRaw(`{"jsonrpc":"2.0","id":9}`)
+	m := c.recv()
+	if e := field[rpcError](t, m["error"]); e.Code != codeInvalidRequest || string(m["id"]) != "9" {
+		t.Errorf("missing method with id: %v", m)
+	}
+
+	c.sendRaw(`{"jsonrpc":"2.0"}`)
+	m = c.recv()
+	if e := field[rpcError](t, m["error"]); e.Code != codeInvalidRequest || string(m["id"]) != "null" {
+		t.Errorf("missing method without id: %v", m)
+	}
+
+	// A JSON-RPC response from the client (has result or error) is ignored.
+	c.sendRaw(`{"jsonrpc":"2.0","id":99,"result":{}}`)
+	c.request(10, "ping", nil)
+	if m := c.recv(); string(m["id"]) != "10" {
+		t.Errorf("client response was answered: %v", m)
 	}
 }
