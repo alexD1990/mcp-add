@@ -66,7 +66,7 @@ first=$(command -v "$BIN_NAME" 2>/dev/null || true)
 if [ -n "$first" ] && [ "$first" != "$BIN_DIR/$BIN_NAME" ]; then
   echo
   echo "warning: '$BIN_NAME' on your PATH is $first, not the one just installed."
-  echo "See https://github.com/$REPO#command-name-clash"
+  echo "See https://github.com/$REPO#troubleshooting"
 fi
 
 case ":$PATH:" in

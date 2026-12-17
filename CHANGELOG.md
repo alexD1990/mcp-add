@@ -68,6 +68,16 @@ The server is now built into `mcp`. Python is no longer needed.
 
 - `mcp status` on Windows no longer offers to delete servers that were set
   up from WSL (and the other way round) as "script missing".
+- Files saved as UTF-16 (what Windows PowerShell 5.1 writes with `Out-File`
+  or `>`) or as UTF-8 with a byte order mark are read and searched as text,
+  and `edit_file` writes them back in the same encoding. Before, they came
+  out with a stray character and a null between every letter, and
+  `search_content` skipped them. *(since 0.3.0-rc.1)*
+- `mcp status` lines up the notes after the folder column and puts a blank
+  line before the `·` legend. *(since 0.3.0-rc.1)*
+- The install scripts' warning about another `mcp` on `PATH` links to the
+  README's Troubleshooting section, which now also says how to remove the
+  MCP Python SDK's `mcp` if you only had it for an older `mcp`.
 
 ## [0.2.0] - 2026-12-15
 

@@ -23,31 +23,31 @@ Test-Path "$env:USERPROFILE\.gemini"
 
 ## 2. Check that the release exists
 
-The version under test is a pre-release, e.g. `v0.2.0-rc.1`.
+The version under test is a pre-release, e.g. `v0.3.0-rc.2`.
 
 ```powershell
-$v = "v0.2.0-rc.1"
+$v = "v0.3.0-rc.2"
 $r = Invoke-RestMethod "https://api.github.com/repos/alexD1990/mcp-add/releases/tags/$v" -Headers @{ 'User-Agent' = 'mcp-add' }
 $r.tag_name; $r.prerelease; $r.assets.name
 ```
 
-Expect `mcp_0.2.0-rc.1_windows_amd64.zip` (or `_arm64`) and `checksums.txt`
+Expect `mcp_0.3.0-rc.2_windows_amd64.zip` (or `_arm64`) and `checksums.txt`
 in the list.
 
 ## 3. Install
 
 ```powershell
-$env:MCP_VERSION = "v0.2.0-rc.1"
+$env:MCP_VERSION = "v0.3.0-rc.2"
 irm https://raw.githubusercontent.com/alexD1990/mcp-add/dev/install.ps1 | iex
 ```
 
-Note the **`dev`** in the URL: `install.ps1` is not on `main` yet, so the
-`main` URL gives 404 until the release is final.
+Note the **`dev`** in the URL: a pre-release is tested with the install
+script from `dev`, which may have changed since the last release.
 
 Then **open a new PowerShell window** (PATH changes only reach new windows) and run:
 
 ```powershell
-mcp version     # should print: mcp 0.2.0-rc.1
+mcp version     # should print: mcp 0.3.0-rc.2
 mcp status
 ```
 

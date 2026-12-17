@@ -125,6 +125,6 @@ $ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very
     if ($first -and $first.Source -ine $target) {
         Write-Host ''
         Write-Host "warning: '$BinName' on your PATH is $($first.Source), not the one just installed." -ForegroundColor Yellow
-        Write-Host "See https://github.com/$Repo#command-name-clash"
+        Write-Host "See https://github.com/$Repo#troubleshooting"
     }
 }
