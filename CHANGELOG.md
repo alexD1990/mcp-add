@@ -6,6 +6,49 @@ All notable changes to `mcp` are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-17
+
+### Fixed
+
+- `mcp serve`: serialize concurrent `write_file`/`edit_file` and `git_*`
+  calls (and cap concurrent external commands) so parallel edits to the
+  same file don't lose changes and `git` doesn't collide on
+  `.git/index.lock`.
+- `git_commit`: use `git commit --only` for the requested paths so
+  pre-staged files in the user's index are never pulled in, and check
+  subdirectories recursively before staging.
+- `read_file`, `edit_file`, `search_content`, and command output: enforce
+  size bounds (16 MiB file limit, 1 MiB output buffer per stream, early
+  stop at the 50,000-char limit), stream line scanning, skip more build/cache
+  directories (`target`, `build`, `out`, `.next`, `vendor`, ...), and reject
+  UTF-32 BOM / NUL-byte binary files.
+- Windows path checks & process cleanup: block trailing dots/spaces on new
+  paths (such as `.mcp.` / `.git.`), re-check paths after creating parent
+  folders, and kill child process trees on timeout/cancellation via
+  `taskkill /F /T`.
+- `mcp serve` protocol: keep responses intact when a client reuses a
+  request `id` concurrently, and return `-32600` on invalid requests missing
+  `method`.
+- WSL/Windows separation: `mcp remove`, `mcp add`, and `mcp status`
+  upgrades never delete or silently overwrite entries belonging to the
+  other side of WSL, and `mcp remove --name` never deletes third-party
+  entries.
+- WSL detection & symlinks: filter out Windows system folders (`Public`,
+  `Default`, ...), prioritize the matching `$USER` profile, support custom
+  WSL mount roots, omit `-d` when `WSL_DISTRO_NAME` is unset, and match
+  folders via `os.SameFile` / `EvalSymlinks`.
+- `mcp status` Python upgrades now repoint all installed apps (not only the
+  one passed to `--client`), label incomplete built-in groups accurately,
+  and preserve the entry's server name.
+- `mcp add` re-run in an already-registered folder reuses the registered
+  apps without asking which app to use again; config writes follow dangling
+  symlinks and retry transient Windows file locks.
+- `install.sh` / `install.ps1` and docs: resolve `latest` via GitHub HTTP
+  redirects before falling back to the rate-limited API, accept
+  `MCP_VERSION` without a leading `v`, handle `.exe` in `MCP_BIN_NAME`,
+  suggest `~/.zshrc` on `zsh`/macOS, and point the Windows troubleshooting
+  guide at the latest stable release.
+
 ## [0.3.0] - 2026-12-17
 
 The server is now built into `mcp`. Python is no longer needed.
@@ -151,7 +194,8 @@ and in WSL against the Windows apps.
   offer to clean up.
 - Install script for Linux, macOS and WSL.
 
-[Unreleased]: https://github.com/alexD1990/mcp-add/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/alexD1990/mcp-add/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/alexD1990/mcp-add/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/alexD1990/mcp-add/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/alexD1990/mcp-add/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/alexD1990/mcp-add/releases/tag/v0.1.0

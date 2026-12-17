@@ -23,32 +23,33 @@ Test-Path "$env:USERPROFILE\.gemini"
 
 ## 2. Check that the release exists
 
-The version under test is a pre-release, e.g. `v0.3.0-rc.2`.
-
 ```powershell
-$v = "v0.3.0-rc.2"
-$r = Invoke-RestMethod "https://api.github.com/repos/alexD1990/mcp-add/releases/tags/$v" -Headers @{ 'User-Agent' = 'mcp-add' }
-$r.tag_name; $r.prerelease; $r.assets.name
+$r = Invoke-RestMethod "https://api.github.com/repos/alexD1990/mcp-add/releases/latest" -Headers @{ 'User-Agent' = 'mcp-add' }
+$r.tag_name; $r.assets.name
 ```
 
-Expect `mcp_0.3.0-rc.2_windows_amd64.zip` (or `_arm64`) and `checksums.txt`
+Expect `mcp_<version>_windows_amd64.zip` (or `_arm64`) and `checksums.txt`
 in the list.
 
 ## 3. Install
 
 ```powershell
-$env:MCP_VERSION = "v0.3.0-rc.2"
-irm https://raw.githubusercontent.com/alexD1990/mcp-add/dev/install.ps1 | iex
+irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/install.ps1 | iex
 ```
-
-Note the **`dev`** in the URL: a pre-release is tested with the install
-script from `dev`, which may have changed since the last release.
 
 Then **open a new PowerShell window** (PATH changes only reach new windows) and run:
 
 ```powershell
-mcp version     # should print: mcp 0.3.0-rc.2
+mcp version     # should print: mcp <version>
 mcp status
+```
+
+To test a pre-release instead of the latest stable release, set `MCP_VERSION`
+and use the script from `dev`:
+
+```powershell
+$env:MCP_VERSION = "vX.Y.Z-rc.1"
+irm https://raw.githubusercontent.com/alexD1990/mcp-add/dev/install.ps1 | iex
 ```
 
 ## 4. Try it
@@ -66,8 +67,8 @@ Restart Claude Desktop and Antigravity. Both should list a server named `mcp-tes
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `irm` gives **404** | URL uses `main`, or a typo | Use the `dev` URL in step 3 |
-| `download failed: .../mcp_..._windows_...zip` | `MCP_VERSION` not set, so it looked for the stable release; or a typo in the tag | Set `$env:MCP_VERSION` in the **same** window, compare with step 2 |
+| `irm` gives **404** | URL typo, or a pre-release script was requested from `main` | Check the URL in step 3 |
+| `download failed: .../mcp_..._windows_...zip` | Typo in `MCP_VERSION` (if set), or network/proxy error | Clear `$env:MCP_VERSION` (or compare with the release tag) and retry |
 | `checksum mismatch` | Download cut off or altered by a proxy | Run step 3 again |
 | `could not write ...mcp.exe` or the file disappears | Windows Security quarantined the new, unsigned `mcp.exe` | Windows Security → Virus & threat protection → Protection history. Report it; don't disable protection |
 | `Expand-Archive` error | Old PowerShell or blocked zip | Use the manual install below |
@@ -78,7 +79,7 @@ Restart Claude Desktop and Antigravity. Both should list a server named `mcp-tes
 | `no config found for ... Antigravity` | Antigravity never started | Start Antigravity once, then run again |
 
 **Manual install** (if the script keeps failing): open
-https://github.com/alexD1990/mcp-add/releases, expand the pre-release, download
+https://github.com/alexD1990/mcp-add/releases, download
 `mcp_<version>_windows_amd64.zip`, extract `mcp.exe` to
 `%LOCALAPPDATA%\Programs\mcp-add`, and run it with its full path.
 

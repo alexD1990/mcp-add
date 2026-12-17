@@ -97,9 +97,29 @@ func slashDir(p string) string { return p + string(filepath.Separator) }
 
 // ── mcp remove ────────────────────────────────────────────────────────────────
 
-// otherUsers names the installed apps outside targets that run dir's server.
+// otherUsers names the installed apps (outside targets, or on the other side
+// of WSL inside targets) that still run dir's server.
 func otherUsers(targets []target, dir string) []string {
 	var names []string
+	seen := map[string]bool{}
+	add := func(label string) {
+		if !seen[label] {
+			seen[label] = true
+			names = append(names, label)
+		}
+	}
+	for _, t := range targets {
+		refs, err := ourServers(t.path)
+		if err != nil {
+			continue
+		}
+		for _, e := range refs {
+			if e.Foreign() && e.isForAnySide(dir) {
+				add(t.c.Name + " (" + e.Where() + ")")
+				break
+			}
+		}
+	}
 	for _, t := range detected(Clients) {
 		if inTargets(targets, t) {
 			continue
@@ -109,8 +129,8 @@ func otherUsers(targets []target, dir string) []string {
 			continue
 		}
 		for _, e := range refs {
-			if e.isFor(dir) {
-				names = append(names, t.c.Name)
+			if e.isForAnySide(dir) {
+				add(t.c.Name)
 				break
 			}
 		}
@@ -119,7 +139,8 @@ func otherUsers(targets []target, dir string) []string {
 }
 
 // Remove unregisters dir's server from every app that has it and deletes
-// dir/.mcp. Entries are matched by folder; --name also matches by name.
+// dir/.mcp. Entries are matched by folder; --name also matches our entries
+// by name. Foreign entries (on the other side of WSL) are left alone.
 func Remove(opts Options, u *UI) error {
 	dir, err := resolveDir(opts.Dir)
 	if err != nil {
@@ -144,7 +165,7 @@ func Remove(opts Options, u *UI) error {
 		var names []string
 		for name, raw := range servers {
 			e, ours := parseEntry(name, raw)
-			if (ours && e.isFor(dir)) || (opts.Name != "" && name == opts.Name) {
+			if ours && !e.Foreign() && (e.isForHere(dir) || (opts.Name != "" && name == opts.Name)) {
 				names = append(names, name)
 			}
 		}

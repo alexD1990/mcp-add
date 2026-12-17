@@ -146,10 +146,45 @@ var isWSL = sync.OnceValue(func() bool {
 func IsWSL() bool { return isWSL() }
 
 func WSLDistro() string {
-	if d := os.Getenv("WSL_DISTRO_NAME"); d != "" {
-		return d
+	return os.Getenv("WSL_DISTRO_NAME")
+}
+
+// wslMountRoot returns the prefix under which WSL mounts Windows drives
+// (normally "/mnt/", or "/" when root = / is set in /etc/wsl.conf).
+var wslMountRoot = sync.OnceValue(func() string {
+	data, err := os.ReadFile("/proc/mounts")
+	if err != nil {
+		return "/mnt/"
 	}
-	return "Ubuntu"
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 {
+			continue
+		}
+		src, mp, fstype := fields[0], fields[1], fields[2]
+		if (fstype == "drvfs" || fstype == "9p") && (strings.EqualFold(src, `C:\`) || strings.EqualFold(src, "C:/")) {
+			if strings.HasSuffix(mp, "/c") || mp == "/c" {
+				prefix := strings.TrimSuffix(mp, "c")
+				if !strings.HasSuffix(prefix, "/") {
+					prefix += "/"
+				}
+				return prefix
+			}
+		}
+	}
+	return "/mnt/"
+})
+
+func isWSLMountPath(p string) bool {
+	return strings.HasPrefix(p, wslMountRoot()) || strings.HasPrefix(p, "/mnt/")
+}
+
+func isSystemWindowsUser(dir string) bool {
+	switch strings.ToLower(filepath.Base(dir)) {
+	case "public", "default", "default user", "all users":
+		return true
+	}
+	return false
 }
 
 // searchHomes lists the home folders to look in: inside WSL the Windows ones
@@ -159,7 +194,20 @@ func searchHomes() []string {
 	if IsWSL() {
 		m, _ := filepath.Glob(wslUsersGlob)
 		sort.Strings(m)
-		homes = append(homes, m...)
+		user := os.Getenv("USER")
+		var prioritized, rest []string
+		for _, dir := range m {
+			if isSystemWindowsUser(dir) {
+				continue
+			}
+			if user != "" && strings.EqualFold(filepath.Base(dir), user) {
+				prioritized = append(prioritized, dir)
+			} else {
+				rest = append(rest, dir)
+			}
+		}
+		homes = append(homes, prioritized...)
+		homes = append(homes, rest...)
 	}
 	if h := homeDir(); h != "" {
 		homes = append(homes, h)

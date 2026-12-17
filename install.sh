@@ -30,10 +30,19 @@ case "$arch" in
 esac
 
 if [ "$VERSION" = latest ]; then
-  VERSION=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" |
-    sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
-  [ -n "$VERSION" ] || fail "could not find the latest release of $REPO"
+  effective=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null || true)
+  case "$effective" in
+    */releases/tag/v*) VERSION=${effective##*/} ;;
+  esac
+  if [ "$VERSION" = latest ]; then
+    VERSION=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" |
+      sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n 1)
+  fi
+  [ -n "$VERSION" ] && [ "$VERSION" != latest ] || fail "could not find the latest release of $REPO"
 fi
+case "$VERSION" in
+  [0-9]*) VERSION="v$VERSION" ;;
+esac
 
 archive="mcp_${VERSION#v}_${os}_${arch}.tar.gz"
 base="https://github.com/$REPO/releases/download/$VERSION"
@@ -45,7 +54,7 @@ echo "Downloading mcp $VERSION ($os/$arch)..."
 curl -fsSL "$base/$archive" -o "$tmp/$archive" || fail "download failed: $base/$archive"
 curl -fsSL "$base/checksums.txt" -o "$tmp/checksums.txt" || fail "download failed: $base/checksums.txt"
 
-expected=$(grep " $archive\$" "$tmp/checksums.txt" | cut -d ' ' -f 1)
+expected=$(awk -v f="$archive" '$2 == f || $2 == "*"f { print $1; exit }' "$tmp/checksums.txt")
 [ -n "$expected" ] || fail "$archive is not in checksums.txt"
 if command -v sha256sum >/dev/null 2>&1; then
   actual=$(sha256sum "$tmp/$archive" | cut -d ' ' -f 1)
@@ -72,8 +81,12 @@ fi
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *)
+    rc="~/.bashrc"
+    case "${SHELL:-}:$os" in
+      *zsh* | *:darwin) rc="~/.zshrc" ;;
+    esac
     echo
     echo "$BIN_DIR is not on your PATH. Add it with:"
-    echo "  echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.bashrc && source ~/.bashrc"
+    echo "  echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> $rc && source $rc"
     ;;
 esac

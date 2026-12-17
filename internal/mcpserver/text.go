@@ -3,7 +3,9 @@ package mcpserver
 import (
 	"bytes"
 	"encoding/binary"
+	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // encoding is how a text file is stored on disk.
@@ -18,17 +20,22 @@ const (
 
 var (
 	bomUTF8    = []byte{0xEF, 0xBB, 0xBF}
+	bomUTF32LE = []byte{0xFF, 0xFE, 0x00, 0x00}
+	bomUTF32BE = []byte{0x00, 0x00, 0xFE, 0xFF}
 	bomUTF16LE = []byte{0xFF, 0xFE}
 	bomUTF16BE = []byte{0xFE, 0xFF}
 )
 
 // decodeText returns a file's text and how it was stored. A file with a
 // UTF-16 byte order mark is decoded; a UTF-8 byte order mark is left out.
-// Anything else is returned byte for byte.
+// UTF-32 byte order marks are checked before UTF-16 so UTF-32LE is not
+// mistaken for UTF-16LE. Anything else is returned byte for byte.
 func decodeText(data []byte) (string, encoding) {
 	switch {
 	case bytes.HasPrefix(data, bomUTF8):
 		return string(data[len(bomUTF8):]), encUTF8BOM
+	case bytes.HasPrefix(data, bomUTF32LE), bytes.HasPrefix(data, bomUTF32BE):
+		return string(data), encUTF8
 	case bytes.HasPrefix(data, bomUTF16LE):
 		return decodeUTF16(data[2:], binary.LittleEndian), encUTF16LE
 	case bytes.HasPrefix(data, bomUTF16BE):
@@ -71,3 +78,12 @@ func encodeText(s string, enc encoding) []byte {
 // isUTF8 reports whether files in enc are UTF-8, so invalid bytes in them
 // can be told apart from text.
 func (e encoding) isUTF8() bool { return e == encUTF8 || e == encUTF8BOM }
+
+// isText reports whether decoded file contents are searchable plain text
+// rather than binary data (invalid UTF-8 or NUL bytes).
+func isText(text string, enc encoding) bool {
+	if enc.isUTF8() && !utf8.ValidString(text) {
+		return false
+	}
+	return strings.IndexByte(text, 0) < 0
+}

@@ -421,3 +421,69 @@ func TestStatusInSync(t *testing.T) {
 		t.Errorf("unexpected output:\n%s", out)
 	}
 }
+
+func TestRemoveByNameNeverDeletesThirdParty(t *testing.T) {
+	f := newFixture(t, true)
+	f.opts.Name = "github"
+	if err := Remove(f.opts, testUI("y\n")); err != nil {
+		t.Fatal(err)
+	}
+	s := f.servers(t)
+	if s["github"] == nil {
+		t.Error("third-party npx server was deleted by --name")
+	}
+	if s["repo"] != nil {
+		t.Error("repo server should still be removed")
+	}
+}
+
+func TestSameDirFollowsSymlinks(t *testing.T) {
+	f := newFixture(t, true)
+	f.setServer(t, "gone", nil)
+	link := filepath.Join(f.root, "repo-link")
+	if err := os.Symlink(f.repo, link); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	out := statusOutput(t, Options{Dir: link, ConfigPath: f.config})
+	if !strings.Contains(out, "All in sync") || strings.Contains(out, "not registered") {
+		t.Errorf("symlinked path treated as orphan:\n%s", out)
+	}
+}
+
+func TestStatusUpgradeUpdatesAllInstalledClients(t *testing.T) {
+	repo, claude, ag := twoClients(t)
+	os.Remove(filepath.Join(repo, ".mcp", "config.json"))
+	writeFile(t, filepath.Join(repo, ".mcp", "server.py"), legacyPy([]string{"read", "write"}))
+	writeConfig(t, claude, map[string]any{"custom-name": legacy(repo)})
+	writeConfig(t, ag, map[string]any{"custom-name": legacy(repo)})
+
+	// Also include an incomplete built-in group to check its status label.
+	partial := filepath.Join(filepath.Dir(repo), "partial")
+	mkdir(t, filepath.Join(partial, ".mcp"))
+	writeFile(t, filepath.Join(partial, ".mcp", "server.py"),
+		legacyPy([]string{"read"})+"\n@mcp.tool()\ndef git_status() -> str:\n    return ''\n")
+	cfg := readJSON(t, claude)
+	cfg["mcpServers"].(map[string]any)["partial"] = legacy(partial)
+	_ = writeJSONAtomic(claude, cfg)
+
+	var out strings.Builder
+	if err := Status(Options{Dir: repo, Client: "claude"}, NewUI(strings.NewReader("y\n"), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	s := out.String()
+	if !strings.Contains(s, "Python, partial tool group") {
+		t.Errorf("missing partial group note:\n%s", s)
+	}
+	if !strings.Contains(s, "Restart Antigravity") {
+		t.Errorf("missing reload message for Antigravity:\n%s", s)
+	}
+	if e := entryOf(t, claude, "custom-name"); e.Kind != kindServe {
+		t.Errorf("claude not upgraded: %+v", e)
+	}
+	if e := entryOf(t, ag, "custom-name"); e.Kind != kindServe {
+		t.Errorf("antigravity not upgraded too: %+v", e)
+	}
+	if l, err := readLocal(repo); err != nil || l.Name != "custom-name" {
+		t.Errorf("server name lost in config.json: %+v %v", l, err)
+	}
+}

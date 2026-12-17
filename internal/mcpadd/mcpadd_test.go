@@ -578,3 +578,98 @@ func TestAddNameFromFlag(t *testing.T) {
 		t.Errorf("name in config: %q", l.Name)
 	}
 }
+
+func TestForeignWindowsEntryLeftAloneFromWSL(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("WSL test")
+	}
+	setWSL(t, "Ubuntu-22.04")
+	h := fakeHome(t)
+	// Simulate a Windows drive mount directory under /mnt/c matching LocalDir().
+	root := filepath.Join(h, "mnt", "c", "Users", "me", "proj")
+	mkdir(t, filepath.Join(root, ".mcp"))
+	writeFile(t, filepath.Join(root, ".mcp", "config.json"), `{"version":2,"name":"proj","groups":["read"]}`)
+	claude := filepath.Join(h, ".config", "Claude", "claude_desktop_config.json")
+	mkdir(t, filepath.Dir(claude))
+	winEntry := map[string]any{
+		"command": `C:\Users\me\AppData\Local\Programs\mcp-add\mcp.exe`,
+		"args":    []any{"serve", `C:\Users\me\proj`},
+		"env":     map[string]any{"MCP_ADD": "1"},
+	}
+	writeConfig(t, claude, map[string]any{"proj": winEntry})
+
+	e := entryOf(t, claude, "proj")
+	if !e.Foreign() {
+		t.Fatal("Windows entry should be foreign in WSL")
+	}
+	if e.isForHere("/mnt/c/Users/me/proj") || !e.isForAnySide("/mnt/c/Users/me/proj") {
+		t.Errorf("isForHere=%v isForAnySide=%v", e.isForHere("/mnt/c/Users/me/proj"), e.isForAnySide("/mnt/c/Users/me/proj"))
+	}
+
+	// RegisterServer for a WSL path under the same name must ask instead of
+	// silently replacing the foreign Windows entry.
+	if err := testUI("").RegisterServer(ClaudeDesktop, claude, "proj", "/mnt/c/Users/me/proj", serve("/b/mcp", "/mnt/c/Users/me/proj")); !errors.Is(err, ErrAborted) {
+		t.Errorf("expected prompt/ErrAborted for foreign entry, got %v", err)
+	}
+
+	// Remove with matching Windows entry in another folder/name leaves foreign entry alone.
+	var out strings.Builder
+	if err := Remove(Options{Dir: root, ConfigPath: claude, Name: "proj"}, NewUI(strings.NewReader("y\n"), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	if got := serversIn(t, claude)["proj"].(map[string]any); got["command"] != winEntry["command"] {
+		t.Errorf("foreign Windows entry was modified or deleted: %v", got)
+	}
+}
+
+func TestWSLDistroEmptyOmitsFlag(t *testing.T) {
+	old := isWSL
+	isWSL = func() bool { return true }
+	t.Cleanup(func() { isWSL = old })
+	t.Setenv("WSL_DISTRO_NAME", "")
+
+	entry := serveEntry("/b/mcp", "/r", "/mnt/c/Users/me/AppData/Roaming/Claude/claude_desktop_config.json")
+	args := entry["args"].([]any)
+	want := []any{"-e", "/b/mcp", "serve", "/r"}
+	if !slices.Equal(args, want) {
+		t.Errorf("args = %v, want %v", args, want)
+	}
+}
+
+func TestWriteJSONAtomicDanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	targetDir := filepath.Join(dir, "dotfiles")
+	mkdir(t, targetDir)
+	target := filepath.Join(targetDir, "mcp_config.json")
+	link := filepath.Join(dir, "mcp_config.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if err := writeJSONAtomic(link, map[string]any{"ok": true}); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Lstat(link)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink was replaced with regular file: err=%v mode=%v", err, fi.Mode())
+	}
+	if !fileExists(target) {
+		t.Error("target file was not created through dangling symlink")
+	}
+}
+
+func TestAddAgainReusesRegisteredClient(t *testing.T) {
+	f := newAddFixture(t)
+	// First add only to Claude Desktop.
+	f.add(t, "", Options{Client: "claude"})
+	// Second run without --client and with empty stdin must not prompt for Both vs Claude.
+	out := f.add(t, "", Options{Write: true})
+	if strings.Contains(out, "Found Claude Desktop and Antigravity") {
+		t.Errorf("re-running mcp add prompted for client again:\n%s", out)
+	}
+	if e := entryOf(t, f.claude, "repo"); e.Kind != kindServe {
+		t.Errorf("claude entry missing: %+v", e)
+	}
+	if serversIn(t, f.ag)["repo"] != nil {
+		t.Error("antigravity should not have been added automatically")
+	}
+}
