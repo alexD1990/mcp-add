@@ -26,12 +26,14 @@ Usage:
 dir defaults to the current directory.
 
 add:
-  By default the server is read-only: read_file, list_directory, search_content.
+  By default the server is read-only: read_file, list_directory, search_content
+  (plus git_status, git_diff, git_log when the folder is a git repo).
   Running it again only adds tools. A server from an older mcp add (a Python
   .mcp/server.py) is switched to the built-in one.
   -w, --write            Also add write_file, edit_file and git tools
-                         (git_status, git_diff, git_log, git_commit), plus
-                         go_build and go_test when the folder has a go.mod
+                         (git_status, git_diff, git_log, git_commit, git_branch),
+                         plus go_build and go_test when the folder has a go.mod,
+                         and pytest in Python projects
   --name string          Server name in the client (default: directory name)
   --client string        Where to add it, without asking (default: the
                          installed apps; asks when there are several):

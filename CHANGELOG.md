@@ -6,6 +6,37 @@ All notable changes to `mcp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `list_directory`: optional `depth` (1–5) and `glob` filename filter, skipping
+  build/cache directories (`node_modules`, `.git`, …) and symlinked directories
+  on recursive listing, capped at 200 entries.
+- `read_file`: optional 1-based `start_line` and `end_line` parameters, with a
+  default 500-line cap on large files (small files without a range are returned
+  byte-exact).
+- `search_content`: optional `glob` filename filter, clipping of long single
+  lines around the match (250 runes), and a 100-hit cap with a count of
+  remaining matches.
+- `edit_file`: atomic `edits` list for applying multiple replacements in one
+  call, and 1-based line numbers in the error message when `old_text` matches
+  more than once.
+- `git_diff` and `git_log`: optional `path` filter (literal pathspec after `--`)
+  and optional `ref` on `git_diff` (with flag-injection checks).
+- `git_branch` (with `-w`): list, switch, create (with optional `from`), or
+  safely delete (`git branch -d`, never `-D`) local branches without pushing.
+- `go_test`: optional `path` (package directory or `...` pattern) and `filter`
+  (`-run`) arguments.
+- `pytest` tool (`python` group): automatically added by `mcp add -w` in Python
+  projects (`pyproject.toml`, `pytest.ini`, `requirements.txt`, …), resolving
+  project `.venv`/`venv` first, then `uv` (when `uv.lock` is present), then
+  global `pytest`/`python -m pytest`, with optional `path` and `filter` (`-k`).
+
+### Changed
+
+- `mcp add` (without `-w`) now automatically includes read-only git tools
+  (`git_status`, `git_diff`, `git_log` via the `git_read` group) when the
+  folder is a git repo; `mcp add -w` upgrades to the full `git` group.
+
 ## [0.3.1] - 2026-12-17
 
 ### Fixed
