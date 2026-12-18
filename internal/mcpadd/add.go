@@ -74,6 +74,24 @@ func hasGitRepo(dir string) bool {
 	return err == nil
 }
 
+func hasPythonProject(dir string) bool {
+	for _, name := range []string{
+		"pyproject.toml",
+		"pytest.ini",
+		".pytest.ini",
+		"tox.ini",
+		"setup.py",
+		"setup.cfg",
+		"requirements.txt",
+		"requirements-dev.txt",
+	} {
+		if fileExists(filepath.Join(dir, name)) {
+			return true
+		}
+	}
+	return false
+}
+
 // registeredHere reports whether an installed app (or one of targets) runs
 // dir's server (on either side of WSL).
 func registeredHere(dir string, targets []target) bool {
@@ -156,6 +174,9 @@ func Run(opts Options, u *UI) error {
 		groups = addGroups(groups, "write", "git")
 		if fileExists(filepath.Join(dir, "go.mod")) {
 			groups = addGroups(groups, "go")
+		}
+		if hasPythonProject(dir) {
+			groups = addGroups(groups, "python")
 		}
 	}
 

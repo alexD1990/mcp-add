@@ -706,3 +706,16 @@ func TestAddGitRepoGetsGitRead(t *testing.T) {
 		t.Errorf("-w output:\n%s", outW)
 	}
 }
+
+func TestAddWriteDetectsPythonProject(t *testing.T) {
+	f := newAddFixture(t)
+	writeFile(t, filepath.Join(f.repo, "pyproject.toml"), "[project]\nname = \"demo\"\n")
+
+	out := f.add(t, "", Options{Client: "claude", Write: true})
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read", "write", "git", "python"}) {
+		t.Errorf("groups = %v, want [read write git python]", g)
+	}
+	if !strings.Contains(out, "(read + write + git + python)") {
+		t.Errorf("output missing (read + write + git + python):\n%s", out)
+	}
+}

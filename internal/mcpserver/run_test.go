@@ -351,6 +351,128 @@ func TestGoTools(t *testing.T) {
 	}
 }
 
+func TestGoTestPathAndFilter(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not installed")
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod": "module example.com/y\n\ngo 1.21\n",
+		"pkg/a/a_test.go": `package a
+
+import "testing"
+
+func TestPass(t *testing.T) {}
+func TestSpecific(t *testing.T) {}
+`,
+		"pkg/b/b_test.go": `package b
+
+import "testing"
+
+func TestFail(t *testing.T) { t.Fatal("boom") }
+`,
+	})
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GOTOOLCHAIN", "local")
+	c := start(t, dir, allGroups)
+
+	if text, isErr := c.call("go_test", map[string]any{"path": "pkg/a"}); isErr || strings.HasPrefix(text, "exit code") {
+		t.Errorf("go_test pkg/a = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("go_test", map[string]any{"path": "pkg/a", "filter": "TestSpecific"}); isErr || strings.HasPrefix(text, "exit code") {
+		t.Errorf("go_test filter = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("go_test", map[string]any{"path": "pkg/b"}); isErr || !strings.HasPrefix(text, "exit code 1") {
+		t.Errorf("go_test pkg/b = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("go_test", map[string]any{"path": "pkg/a/a_test.go"}); !isErr || !strings.Contains(text, "pass a package directory") {
+		t.Errorf("go_test file = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("go_test", map[string]any{"path": "../escape"}); !isErr || !strings.Contains(text, errOutside) {
+		t.Errorf("go_test escape = %q (err=%v)", text, isErr)
+	}
+}
+
+func TestPytestToolAndVenvResolution(t *testing.T) {
+	relPy := filepath.Join(".venv", "bin", "python")
+	if runtime.GOOS == "windows" {
+		relPy = filepath.Join(".venv", "Scripts", "python.exe")
+	}
+
+	// 1. Real .venv inside the repo is chosen over global PATH.
+	dir := t.TempDir()
+	exePath := filepath.Join(dir, relPy)
+	if err := os.MkdirAll(filepath.Dir(exePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exePath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(dir, "x", "v", []string{"python"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	cmd := resolvePytest(s)
+	if len(cmd) != 3 || cmd[0] != exePath || cmd[1] != "-m" || cmd[2] != "pytest" {
+		t.Errorf("resolvePytest(.venv) = %v, want [%s -m pytest]", cmd, exePath)
+	}
+
+	// 2. A .venv that is a symlink to an outside directory must be ignored.
+	outside := t.TempDir()
+	outExe := filepath.Join(outside, filepath.Base(filepath.Dir(relPy)), filepath.Base(relPy))
+	if err := os.MkdirAll(filepath.Dir(outExe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outExe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dirLink := t.TempDir()
+	if os.Symlink(outside, filepath.Join(dirLink, ".venv")) == nil {
+		s2, err := New(dirLink, "x", "v", []string{"python"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s2.Close()
+		cmd2 := resolvePytest(s2)
+		if len(cmd2) > 0 && strings.Contains(cmd2[0], ".venv") {
+			t.Errorf("resolvePytest followed symlinked .venv: %v", cmd2)
+		}
+	}
+
+	// 3. Path validation rejects escapes and missing paths.
+	c := start(t, dir, []string{"python"})
+	if text, isErr := c.call("pytest", map[string]any{"path": "../escape.py"}); !isErr || !strings.Contains(text, errOutside) {
+		t.Errorf("pytest escape = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("pytest", map[string]any{"path": "missing_test.py"}); !isErr || !strings.Contains(text, "path not found") {
+		t.Errorf("pytest missing = %q (err=%v)", text, isErr)
+	}
+
+	// 4. Live pytest run when Python + pytest is installed in the test environment.
+	t.Run("live", func(t *testing.T) {
+		py := "python3"
+		if runtime.GOOS == "windows" {
+			py = "python"
+		}
+		if _, err := exec.LookPath(py); err != nil {
+			t.Skip("python not installed")
+		}
+		if err := exec.Command(py, "-m", "pytest", "--version").Run(); err != nil {
+			t.Skip("pytest not installed")
+		}
+		pyDir := t.TempDir()
+		writeFiles(t, pyDir, map[string]string{
+			"test_sample.py": "def test_ok():\n    assert 1 + 1 == 2\n\ndef test_other():\n    assert False\n",
+		})
+		pc := start(t, pyDir, []string{"python"})
+		text, isErr := pc.call("pytest", map[string]any{"path": "test_sample.py", "filter": "test_ok"})
+		if isErr || strings.HasPrefix(text, "exit code") || !strings.Contains(text, "1 passed") {
+			t.Errorf("live pytest = %q (err=%v)", text, isErr)
+		}
+	})
+}
+
 func TestCompleteGroups(t *testing.T) {
 	read := GroupTools("read")
 	write := GroupTools("write")
@@ -394,6 +516,7 @@ func TestDescriptionsMatchPython(t *testing.T) {
 		"git_branch":     "List, switch, create, or delete local git branches. Does not push or force-delete unmerged branches.",
 		"go_build":       "Run 'go build ./...' in the repo.",
 		"go_test":        "Run 'go test ./...' in the repo.",
+		"pytest":         "Run pytest in the repo (uses project .venv/venv automatically if present).",
 	}
 	for _, tool := range allTools {
 		if want[tool.Name] != tool.Description {

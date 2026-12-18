@@ -73,7 +73,7 @@ func (t *Tool) schema() map[string]any {
 }
 
 // Groups are the tool groups, in the order they are shown.
-var Groups = []string{"read", "git_read", "write", "git", "go"}
+var Groups = []string{"read", "git_read", "write", "git", "go", "python"}
 
 // allTools is every built-in tool, in the order the apps see them. The
 // descriptions are the ones the Python server had, so models behave the same.
@@ -199,7 +199,21 @@ var allTools = []*Tool{
 		Name:        "go_test",
 		Description: "Run 'go test ./...' in the repo.",
 		Group:       "go",
-		call:        goTest,
+		Params: []Param{
+			{Name: "path", Type: "string", Description: "Optional package directory to test (e.g. 'internal/mcpserver' or 'internal/...'). Defaults to './...'."},
+			{Name: "filter", Type: "string", Description: "Optional test name regex passed to 'go test -run'."},
+		},
+		call: goTest,
+	},
+	{
+		Name:        "pytest",
+		Description: "Run pytest in the repo (uses project .venv/venv automatically if present).",
+		Group:       "python",
+		Params: []Param{
+			{Name: "path", Type: "string", Description: "Optional test file or directory (e.g. 'tests/test_api.py')."},
+			{Name: "filter", Type: "string", Description: "Optional expression passed to 'pytest -k'."},
+		},
+		call: runPytest,
 	},
 }
 
@@ -228,8 +242,16 @@ func CompleteGroups(names []string) (groups, rest []string) {
 	}
 	matched := map[string]bool{}
 	inGroup := map[string]bool{}
-	// Evaluate "git" before "git_read" since "git" is a superset of "git_read".
-	for _, g := range []string{"read", "write", "git", "git_read", "go"} {
+	// Evaluate "git" before "git_read" since "git" is a superset of "git_read",
+	// deriving the list from Groups so new groups are always included.
+	evalOrder := make([]string, 0, len(Groups))
+	for _, g := range Groups {
+		if g != "git_read" {
+			evalOrder = append(evalOrder, g)
+		}
+	}
+	evalOrder = append(evalOrder, "git_read")
+	for _, g := range evalOrder {
 		if g == "git_read" && matched["git"] {
 			continue
 		}

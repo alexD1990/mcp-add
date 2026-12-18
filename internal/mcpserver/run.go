@@ -66,6 +66,7 @@ func extraBinDirs() []string {
 		filepath.Join(home, "go", "bin"),
 		filepath.Join(home, ".local", "go", "bin"),
 		filepath.Join(home, ".local", "bin"),
+		filepath.Join(home, ".cargo", "bin"),
 		"/usr/local/bin",
 		"/opt/homebrew/bin",
 		"/usr/lib/go/bin",
@@ -375,9 +376,125 @@ func goBuild(ctx context.Context, s *Server, args json.RawMessage) Result {
 }
 
 func goTest(ctx context.Context, s *Server, args json.RawMessage) Result {
-	var a struct{}
+	var a struct {
+		Path   string `json:"path"`
+		Filter string `json:"filter"`
+	}
 	if msg := decodeArgs(args, &a); msg != "" {
 		return errorf("%s", msg)
 	}
-	return s.run(ctx, 600*time.Second, nil, "go", "test", "./...")
+	target := "./..."
+	if trimmed := strings.TrimSpace(a.Path); trimmed != "" {
+		norm := strings.ReplaceAll(trimmed, `\`, "/")
+		recursive := false
+		switch {
+		case norm == "..." || norm == "./...":
+			norm = "."
+			recursive = true
+		case strings.HasSuffix(norm, "/..."):
+			norm = strings.TrimSuffix(norm, "/...")
+			recursive = true
+		}
+		rel, ok := cleanRel(norm)
+		if !ok {
+			return errorf("%s: %s", errOutside, a.Path)
+		}
+		fi, err := s.root.Stat(native(rel))
+		if escapes(err) {
+			return errorf("%s: %s", errOutside, a.Path)
+		}
+		if err != nil {
+			return errorf("Error: path not found: %s", a.Path)
+		}
+		if !fi.IsDir() {
+			return errorf("Error: pass a package directory (not a file) to go_test: %s", a.Path)
+		}
+		switch {
+		case rel == "." && recursive:
+			target = "./..."
+		case rel == ".":
+			target = "."
+		case recursive:
+			target = "./" + rel + "/..."
+		default:
+			target = "./" + rel
+		}
+	}
+	cmd := []string{"go", "test"}
+	if a.Filter != "" {
+		cmd = append(cmd, "-run", a.Filter)
+	}
+	cmd = append(cmd, target)
+	return s.run(ctx, 600*time.Second, nil, cmd...)
+}
+
+// ── python ───────────────────────────────────────────────────────────────────
+
+// resolvePytest chooses the pytest command for the project: project .venv/venv
+// first (verifying the venv directory is a real directory inside the repo),
+// then uv when uv.lock and uv are present, then global pytest / python -m pytest.
+func resolvePytest(s *Server) []string {
+	binDir := "bin"
+	candidates := []string{"python", "python3"}
+	if runtime.GOOS == "windows" {
+		binDir = "Scripts"
+		candidates = []string{"python.exe"}
+	}
+	for _, venvDir := range []string{".venv", "venv"} {
+		venvPath := filepath.Join(s.base, venvDir)
+		fi, err := os.Lstat(venvPath)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		binPath := filepath.Join(venvPath, binDir)
+		bfi, err := os.Lstat(binPath)
+		if err != nil || !bfi.IsDir() {
+			continue
+		}
+		for _, exe := range candidates {
+			exePath := filepath.Join(binPath, exe)
+			if efi, err := os.Stat(exePath); err == nil && efi.Mode().IsRegular() {
+				return []string{exePath, "-m", "pytest"}
+			}
+		}
+	}
+	if fi, err := os.Stat(filepath.Join(s.base, "uv.lock")); err == nil && !fi.IsDir() {
+		if _, err := exec.LookPath(lookPath("uv")); err == nil {
+			return []string{"uv", "run", "pytest"}
+		}
+	}
+	if _, err := exec.LookPath(lookPath("pytest")); err == nil {
+		return []string{"pytest"}
+	}
+	if runtime.GOOS == "windows" {
+		return []string{"python", "-m", "pytest"}
+	}
+	return []string{"python3", "-m", "pytest"}
+}
+
+func runPytest(ctx context.Context, s *Server, args json.RawMessage) Result {
+	var a struct {
+		Path   string `json:"path"`
+		Filter string `json:"filter"`
+	}
+	if msg := decodeArgs(args, &a); msg != "" {
+		return errorf("%s", msg)
+	}
+	cmd := append(resolvePytest(s), "-q", "--tb=short", "--no-header")
+	if a.Filter != "" {
+		cmd = append(cmd, "-k", a.Filter)
+	}
+	if trimmed := strings.TrimSpace(a.Path); trimmed != "" {
+		rel, ok := cleanRel(trimmed)
+		if !ok {
+			return errorf("%s: %s", errOutside, a.Path)
+		}
+		if _, err := s.root.Stat(native(rel)); escapes(err) {
+			return errorf("%s: %s", errOutside, a.Path)
+		} else if err != nil {
+			return errorf("Error: path not found: %s", a.Path)
+		}
+		cmd = append(cmd, "--", native(rel))
+	}
+	return s.run(ctx, 600*time.Second, nil, cmd...)
 }
