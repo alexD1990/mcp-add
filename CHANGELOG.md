@@ -6,6 +6,8 @@ All notable changes to `mcp` are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
 ### Added
 
 - `list_directory`: optional `depth` (1–5) and `glob` filename filter, skipping
@@ -225,7 +227,8 @@ and in WSL against the Windows apps.
   offer to clean up.
 - Install script for Linux, macOS and WSL.
 
-[Unreleased]: https://github.com/alexD1990/mcp-add/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/alexD1990/mcp-add/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/alexD1990/mcp-add/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/alexD1990/mcp-add/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/alexD1990/mcp-add/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/alexD1990/mcp-add/compare/v0.1.0...v0.2.0
