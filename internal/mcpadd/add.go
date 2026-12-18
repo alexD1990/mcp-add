@@ -69,6 +69,11 @@ func tooBroad(dir string) string {
 // folder, the folder holding all home folders), or "" if it's fine.
 func TooBroad(dir string) string { return tooBroad(dir) }
 
+func hasGitRepo(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil
+}
+
 // registeredHere reports whether an installed app (or one of targets) runs
 // dir's server (on either side of WSL).
 func registeredHere(dir string, targets []target) bool {
@@ -144,6 +149,9 @@ func Run(opts Options, u *UI) error {
 		groups = []string{"read"}
 	}
 	groups = addGroups(groups, "read")
+	if !opts.Write && hasGitRepo(dir) {
+		groups = addGroups(groups, "git_read")
+	}
 	if opts.Write {
 		groups = addGroups(groups, "write", "git")
 		if fileExists(filepath.Join(dir, "go.mod")) {

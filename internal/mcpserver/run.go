@@ -169,32 +169,79 @@ func gitStatus(ctx context.Context, s *Server, args json.RawMessage) Result {
 	return s.run(ctx, gitTimeout, nil, "git", "status", "-sb")
 }
 
+func validGitRefArg(s string) bool {
+	return s != "" && !strings.HasPrefix(s, "-") && !strings.ContainsRune(s, 0)
+}
+
 func gitDiff(ctx context.Context, s *Server, args json.RawMessage) Result {
 	var a struct {
-		Staged bool `json:"staged"`
+		Staged bool   `json:"staged"`
+		Ref    string `json:"ref"`
+		Path   string `json:"path"`
 	}
 	if msg := decodeArgs(args, &a); msg != "" {
 		return errorf("%s", msg)
 	}
+	if a.Ref != "" && !validGitRefArg(a.Ref) {
+		return errorf("Error: invalid git ref: %s", a.Ref)
+	}
+	var rel string
+	if a.Path != "" {
+		var ok bool
+		rel, ok = cleanRel(a.Path)
+		if !ok {
+			return errorf("%s: %s", errOutside, a.Path)
+		}
+		if _, err := s.root.Stat(native(rel)); escapes(err) {
+			return errorf("%s: %s", errOutside, a.Path)
+		}
+	}
+	cmd := []string{"git", "diff"}
+	if a.Staged {
+		cmd = append(cmd, "--staged")
+	}
+	if a.Ref != "" {
+		cmd = append(cmd, a.Ref)
+	}
+	var env []string
+	if a.Path != "" && rel != "." {
+		cmd = append(cmd, "--", native(rel))
+		env = []string{"GIT_LITERAL_PATHSPECS=1"}
+	}
 	s.gitMu.Lock()
 	defer s.gitMu.Unlock()
-	if a.Staged {
-		return s.run(ctx, gitTimeout, nil, "git", "diff", "--staged")
-	}
-	return s.run(ctx, gitTimeout, nil, "git", "diff")
+	return s.run(ctx, gitTimeout, env, cmd...)
 }
 
 func gitLog(ctx context.Context, s *Server, args json.RawMessage) Result {
 	a := struct {
-		Count int `json:"count"`
+		Count int    `json:"count"`
+		Path  string `json:"path"`
 	}{Count: 10}
 	if msg := decodeArgs(args, &a); msg != "" {
 		return errorf("%s", msg)
 	}
+	var rel string
+	if a.Path != "" {
+		var ok bool
+		rel, ok = cleanRel(a.Path)
+		if !ok {
+			return errorf("%s: %s", errOutside, a.Path)
+		}
+		if _, err := s.root.Stat(native(rel)); escapes(err) {
+			return errorf("%s: %s", errOutside, a.Path)
+		}
+	}
+	n := max(1, min(a.Count, 100))
+	cmd := []string{"git", "log", "--oneline", fmt.Sprintf("-%d", n)}
+	var env []string
+	if a.Path != "" && rel != "." {
+		cmd = append(cmd, "--", native(rel))
+		env = []string{"GIT_LITERAL_PATHSPECS=1"}
+	}
 	s.gitMu.Lock()
 	defer s.gitMu.Unlock()
-	n := max(1, min(a.Count, 100))
-	return s.run(ctx, gitTimeout, nil, "git", "log", "--oneline", fmt.Sprintf("-%d", n))
+	return s.run(ctx, gitTimeout, env, cmd...)
 }
 
 func gitCommit(ctx context.Context, s *Server, args json.RawMessage) Result {
@@ -244,6 +291,77 @@ func gitCommit(ctx context.Context, s *Server, args json.RawMessage) Result {
 	// --only commits exclusively rels, leaving any other files the user had
 	// already staged in the index untouched.
 	return s.run(ctx, gitTimeout, litEnv, append([]string{"git", "commit", "--only", "-m", a.Message, "--"}, rels...)...)
+}
+
+func gitBranch(ctx context.Context, s *Server, args json.RawMessage) Result {
+	a := struct {
+		Action string `json:"action"`
+		Name   string `json:"name"`
+		From   string `json:"from"`
+	}{Action: "list"}
+	if msg := decodeArgs(args, &a); msg != "" {
+		return errorf("%s", msg)
+	}
+	if a.Action == "" {
+		a.Action = "list"
+	}
+	switch a.Action {
+	case "list":
+		if a.Name != "" || a.From != "" {
+			return errorf("Error: action 'list' does not accept name or from")
+		}
+		s.gitMu.Lock()
+		defer s.gitMu.Unlock()
+		return s.run(ctx, gitTimeout, nil, "git", "branch", "--list", "--no-color")
+	case "switch":
+		if a.Name == "" {
+			return errorf("Error: missing argument: name")
+		}
+		if !validGitRefArg(a.Name) {
+			return errorf("Error: invalid branch name: %s", a.Name)
+		}
+		if a.From != "" {
+			return errorf("Error: action 'switch' does not accept from")
+		}
+		s.fsMu.Lock()
+		defer s.fsMu.Unlock()
+		s.gitMu.Lock()
+		defer s.gitMu.Unlock()
+		return s.run(ctx, gitTimeout, nil, "git", "switch", a.Name)
+	case "create":
+		if a.Name == "" {
+			return errorf("Error: missing argument: name")
+		}
+		if !validGitRefArg(a.Name) {
+			return errorf("Error: invalid branch name: %s", a.Name)
+		}
+		if a.From != "" && !validGitRefArg(a.From) {
+			return errorf("Error: invalid git ref: %s", a.From)
+		}
+		s.fsMu.Lock()
+		defer s.fsMu.Unlock()
+		s.gitMu.Lock()
+		defer s.gitMu.Unlock()
+		if a.From != "" {
+			return s.run(ctx, gitTimeout, nil, "git", "switch", "-c", a.Name, a.From)
+		}
+		return s.run(ctx, gitTimeout, nil, "git", "switch", "-c", a.Name)
+	case "delete":
+		if a.Name == "" {
+			return errorf("Error: missing argument: name")
+		}
+		if !validGitRefArg(a.Name) {
+			return errorf("Error: invalid branch name: %s", a.Name)
+		}
+		if a.From != "" {
+			return errorf("Error: action 'delete' does not accept from")
+		}
+		s.gitMu.Lock()
+		defer s.gitMu.Unlock()
+		return s.run(ctx, gitTimeout, nil, "git", "branch", "-d", a.Name)
+	default:
+		return errorf("Error: invalid action %q (want list, switch, create or delete)", a.Action)
+	}
 }
 
 // ── go ───────────────────────────────────────────────────────────────────────

@@ -73,7 +73,7 @@ func (t *Tool) schema() map[string]any {
 }
 
 // Groups are the tool groups, in the order they are shown.
-var Groups = []string{"read", "write", "git", "go"}
+var Groups = []string{"read", "git_read", "write", "git", "go"}
 
 // allTools is every built-in tool, in the order the apps see them. The
 // descriptions are the ones the Python server had, so models behave the same.
@@ -144,22 +144,29 @@ var allTools = []*Tool{
 	{
 		Name:        "git_status",
 		Description: "Show git status (short format with branch).",
-		Group:       "git",
+		Group:       "git_read",
 		call:        gitStatus,
 	},
 	{
 		Name:        "git_diff",
 		Description: "Show unstaged changes, or staged changes if staged=True.",
-		Group:       "git",
-		Params:      []Param{{Name: "staged", Type: "boolean", Default: false}},
-		call:        gitDiff,
+		Group:       "git_read",
+		Params: []Param{
+			{Name: "staged", Type: "boolean", Default: false},
+			{Name: "ref", Type: "string", Description: "Optional commit or range to diff against (e.g. 'HEAD~1' or 'main..HEAD')."},
+			{Name: "path", Type: "string", Description: "Optional file or directory path to restrict the diff."},
+		},
+		call: gitDiff,
 	},
 	{
 		Name:        "git_log",
 		Description: "Show the most recent commits.",
-		Group:       "git",
-		Params:      []Param{{Name: "count", Type: "integer", Default: 10}},
-		call:        gitLog,
+		Group:       "git_read",
+		Params: []Param{
+			{Name: "count", Type: "integer", Default: 10},
+			{Name: "path", Type: "string", Description: "Optional file or directory path to show history for."},
+		},
+		call: gitLog,
 	},
 	{
 		Name:        "git_commit",
@@ -170,6 +177,17 @@ var allTools = []*Tool{
 			{Name: "paths", Type: "array", Items: "string", Required: true},
 		},
 		call: gitCommit,
+	},
+	{
+		Name:        "git_branch",
+		Description: "List, switch, create, or delete local git branches. Does not push or force-delete unmerged branches.",
+		Group:       "git",
+		Params: []Param{
+			{Name: "action", Type: "string", Default: "list", Description: "One of 'list', 'switch', 'create', or 'delete'."},
+			{Name: "name", Type: "string", Description: "Branch name (required for 'switch', 'create', and 'delete')."},
+			{Name: "from", Type: "string", Description: "Optional starting branch or commit when action is 'create'."},
+		},
+		call: gitBranch,
 	},
 	{
 		Name:        "go_build",
@@ -185,11 +203,15 @@ var allTools = []*Tool{
 	},
 }
 
+func toolInGroup(t *Tool, group string) bool {
+	return t.Group == group || (group == "git" && t.Group == "git_read")
+}
+
 // GroupTools returns the names of the tools in group.
 func GroupTools(group string) []string {
 	var names []string
 	for _, t := range allTools {
-		if t.Group == group {
+		if toolInGroup(t, group) {
 			names = append(names, t.Name)
 		}
 	}
@@ -204,17 +226,34 @@ func CompleteGroups(names []string) (groups, rest []string) {
 	for _, n := range names {
 		have[n] = true
 	}
+	matched := map[string]bool{}
 	inGroup := map[string]bool{}
-	for _, g := range Groups {
+	// Evaluate "git" before "git_read" since "git" is a superset of "git_read".
+	for _, g := range []string{"read", "write", "git", "git_read", "go"} {
+		if g == "git_read" && matched["git"] {
+			continue
+		}
+		req := GroupTools(g)
+		if g == "git" {
+			// Accept the 4-tool v0.2 server.py git set (before git_branch existed).
+			req = []string{"git_status", "git_diff", "git_log", "git_commit"}
+		}
 		all := true
-		for _, n := range GroupTools(g) {
+		for _, n := range req {
 			all = all && have[n]
 		}
 		if all {
-			groups = append(groups, g)
+			matched[g] = true
 			for _, n := range GroupTools(g) {
-				inGroup[n] = true
+				if have[n] {
+					inGroup[n] = true
+				}
 			}
+		}
+	}
+	for _, g := range Groups {
+		if matched[g] {
+			groups = append(groups, g)
 		}
 	}
 	for _, n := range names {
@@ -239,8 +278,11 @@ func toolsFor(groups []string) ([]*Tool, error) {
 	}
 	var tools []*Tool
 	for _, t := range allTools {
-		if want[t.Group] {
-			tools = append(tools, t)
+		for g := range want {
+			if toolInGroup(t, g) {
+				tools = append(tools, t)
+				break
+			}
 		}
 	}
 	return tools, nil

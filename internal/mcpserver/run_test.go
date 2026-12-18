@@ -108,6 +108,134 @@ func TestGitTools(t *testing.T) {
 	}
 }
 
+func TestGitDiffAndLogWithPathAndRef(t *testing.T) {
+	dir := gitRepo(t)
+	writeFiles(t, dir, map[string]string{
+		"a.txt": "a1\n",
+		"b.txt": "b1\n",
+	})
+	gitOut(t, dir, "add", "a.txt", "b.txt")
+	gitOut(t, dir, "commit", "-q", "-m", "add a and b")
+
+	writeFiles(t, dir, map[string]string{
+		"a.txt": "a2\n",
+		"b.txt": "b2\n",
+	})
+
+	c := start(t, dir, []string{"read", "git_read"})
+
+	// git_diff restricted to a.txt only shows a.txt, not b.txt.
+	text, isErr := c.call("git_diff", map[string]any{"path": "a.txt"})
+	if isErr || !strings.Contains(text, "+a2") || strings.Contains(text, "+b2") {
+		t.Errorf("git_diff path=a.txt = %q (err=%v)", text, isErr)
+	}
+
+	// git_diff with ref="HEAD~1" shows changes since the first commit.
+	text, isErr = c.call("git_diff", map[string]any{"ref": "HEAD~1", "path": "a.txt"})
+	if isErr || !strings.Contains(text, "+a2") || strings.Contains(text, "b.txt") {
+		t.Errorf("git_diff ref=HEAD~1 path=a.txt = %q (err=%v)", text, isErr)
+	}
+
+	// Deleted tracked file can still be diffed by path.
+	if err := os.Remove(filepath.Join(dir, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr = c.call("git_diff", map[string]any{"path": "b.txt"})
+	if isErr || !strings.Contains(text, "-b1") {
+		t.Errorf("git_diff deleted file = %q (err=%v)", text, isErr)
+	}
+
+	// Safety: reject flag-like ref and escaping paths.
+	if text, isErr := c.call("git_diff", map[string]any{"ref": "--output=/tmp/x"}); !isErr || !strings.Contains(text, "invalid git ref") {
+		t.Errorf("flag ref = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("git_diff", map[string]any{"path": "../outside"}); !isErr || !strings.Contains(text, errOutside) {
+		t.Errorf("escape diff path = %q (err=%v)", text, isErr)
+	}
+
+	// git_log restricted to a.txt only shows commits touching a.txt.
+	text, isErr = c.call("git_log", map[string]any{"path": "a.txt"})
+	if isErr || !strings.Contains(text, "add a and b") || strings.Contains(text, "first") {
+		t.Errorf("git_log path=a.txt = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("git_log", map[string]any{"path": "../outside"}); !isErr || !strings.Contains(text, errOutside) {
+		t.Errorf("escape log path = %q (err=%v)", text, isErr)
+	}
+}
+
+func TestGitBranchLifecycleAndSafety(t *testing.T) {
+	dir := gitRepo(t)
+	c := start(t, dir, allGroups)
+
+	// Default action lists branches.
+	text, isErr := c.call("git_branch", nil)
+	if isErr || !strings.Contains(text, "* main") {
+		t.Fatalf("list: %q (err=%v)", text, isErr)
+	}
+
+	// Create a branch from current HEAD.
+	text, isErr = c.call("git_branch", map[string]any{"action": "create", "name": "feat"})
+	if isErr || strings.HasPrefix(text, "exit code") {
+		t.Fatalf("create feat: %q (err=%v)", text, isErr)
+	}
+
+	// Make a commit on feat so it is unmerged relative to main.
+	writeFiles(t, dir, map[string]string{"feat.txt": "work\n"})
+	if text, isErr := c.call("git_commit", map[string]any{"message": "feat commit", "paths": []string{"feat.txt"}}); isErr || strings.HasPrefix(text, "exit code") {
+		t.Fatalf("commit on feat: %q (err=%v)", text, isErr)
+	}
+
+	// Create another branch explicitly from main (so it is merged into main).
+	text, isErr = c.call("git_branch", map[string]any{"action": "create", "name": "from-main", "from": "main"})
+	if isErr || strings.HasPrefix(text, "exit code") {
+		t.Fatalf("create from-main: %q (err=%v)", text, isErr)
+	}
+
+	// Switch back to main.
+	text, isErr = c.call("git_branch", map[string]any{"action": "switch", "name": "main"})
+	if isErr || strings.HasPrefix(text, "exit code") {
+		t.Fatalf("switch main: %q (err=%v)", text, isErr)
+	}
+
+	// List shows all three branches with * main.
+	text, isErr = c.call("git_branch", map[string]any{"action": "list"})
+	if isErr || !strings.Contains(text, "* main") || !strings.Contains(text, "feat") || !strings.Contains(text, "from-main") {
+		t.Errorf("list all: %q (err=%v)", text, isErr)
+	}
+
+	// Delete merged branch succeeds.
+	text, isErr = c.call("git_branch", map[string]any{"action": "delete", "name": "from-main"})
+	if isErr || strings.HasPrefix(text, "exit code") {
+		t.Errorf("delete merged branch: %q (err=%v)", text, isErr)
+	}
+
+	// Delete unmerged branch fails safely (git branch -d) and keeps the branch.
+	text, isErr = c.call("git_branch", map[string]any{"action": "delete", "name": "feat"})
+	if isErr || !strings.HasPrefix(text, "exit code 1") {
+		t.Errorf("delete unmerged branch should exit 1: %q (err=%v)", text, isErr)
+	}
+	if branches := gitOut(t, dir, "branch", "--list", "feat"); !strings.Contains(branches, "feat") {
+		t.Errorf("unmerged branch feat was deleted: %q", branches)
+	}
+
+	// Flag-like arguments and invalid actions are rejected.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"flag name", map[string]any{"action": "delete", "name": "-D"}, "invalid branch name"},
+		{"flag from", map[string]any{"action": "create", "name": "ok", "from": "--orphan"}, "invalid git ref"},
+		{"invalid action", map[string]any{"action": "rebase", "name": "main"}, "invalid action"},
+		{"missing name", map[string]any{"action": "switch"}, "missing argument: name"},
+	} {
+		text, isErr := c.call("git_branch", tc.args)
+		if !isErr || !strings.Contains(text, tc.want) {
+			t.Errorf("%s: got %q (err=%v), want %q", tc.name, text, isErr, tc.want)
+		}
+	}
+}
+
 func TestGitCommitRefusals(t *testing.T) {
 	dir := gitRepo(t)
 	writeFiles(t, dir, map[string]string{".mcp/config.json": "{}", "a.json": "{}", "b.txt": "b"})
@@ -225,7 +353,13 @@ func TestGoTools(t *testing.T) {
 
 func TestCompleteGroups(t *testing.T) {
 	read := GroupTools("read")
-	all := append(append(append([]string{}, read...), GroupTools("write")...), GroupTools("git")...)
+	write := GroupTools("write")
+	gitAll := GroupTools("git")
+	gitV02 := []string{"git_status", "git_diff", "git_log", "git_commit"} // v0.2 without git_branch
+	gitReadOnly := []string{"git_status", "git_diff", "git_log"}
+	all := append(append(append([]string{}, read...), write...), gitAll...)
+	allV02 := append(append(append([]string{}, read...), write...), gitV02...)
+	withGitRead := append(append(append([]string{}, read...), write...), append(gitReadOnly, "my_tool")...)
 	for _, tc := range []struct {
 		names  []string
 		groups string
@@ -233,12 +367,14 @@ func TestCompleteGroups(t *testing.T) {
 	}{
 		{read, "read", ""},
 		{all, "read,write,git", ""},
-		{append(all[:len(all)-1:len(all)-1], "my_tool"), "read,write", "git_status,git_diff,git_log,my_tool"},
+		{allV02, "read,write,git", ""},
+		{withGitRead, "read,git_read,write", "my_tool"},
+		{[]string{"read_file", "list_directory"}, "", "read_file,list_directory"},
 		{[]string{"read_file"}, "", "read_file"},
 	} {
 		g, rest := CompleteGroups(tc.names)
 		if strings.Join(g, ",") != tc.groups || strings.Join(rest, ",") != tc.rest {
-			t.Errorf("%v: groups %v rest %v", tc.names, g, rest)
+			t.Errorf("%v: groups %v rest %v (want %q, %q)", tc.names, g, rest, tc.groups, tc.rest)
 		}
 	}
 }
@@ -255,6 +391,7 @@ func TestDescriptionsMatchPython(t *testing.T) {
 		"git_diff":       "Show unstaged changes, or staged changes if staged=True.",
 		"git_log":        "Show the most recent commits.",
 		"git_commit":     "Stage the given paths and commit them with message. Does not push.",
+		"git_branch":     "List, switch, create, or delete local git branches. Does not push or force-delete unmerged branches.",
 		"go_build":       "Run 'go build ./...' in the repo.",
 		"go_test":        "Run 'go test ./...' in the repo.",
 	}

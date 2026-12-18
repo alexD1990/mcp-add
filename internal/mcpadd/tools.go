@@ -90,10 +90,13 @@ func ServerMode(groups []ToolGroup) string {
 }
 
 // ToolSummary is the long form mcp add prints: "read-only",
-// "read + write + git", "read + write + git + go".
+// "read-only + git", "read + write + git", "read + write + git + go".
 func ToolSummary(groups []ToolGroup) string {
 	if len(groups) == 1 && groups[0].Name == "read" {
 		return "read-only"
+	}
+	if len(groups) == 2 && groups[0].Name == "read" && (groups[1].Name == "git" || groups[1].Name == "git_read") {
+		return "read-only + git"
 	}
 	names := make([]string, len(groups))
 	for i, g := range groups {

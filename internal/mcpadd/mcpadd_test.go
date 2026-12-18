@@ -510,8 +510,7 @@ func TestAddKeepsPythonServerWithOwnTools(t *testing.T) {
 func TestAddAsksWhenAGroupIsIncomplete(t *testing.T) {
 	f := newAddFixture(t)
 	setup := func() {
-		tools := append(mcpserver.GroupTools("read"), mcpserver.GroupTools("write")...)
-		tools = append(tools, "git_status", "git_diff", "git_log") // no git_commit
+		tools := append(mcpserver.GroupTools("read"), "write_file") // missing edit_file
 		writeFile(t, filepath.Join(f.repo, ".mcp", "server.py"), legacyPy(nil, tools...))
 		writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"),
 			`{"version":"1.0","servers":{"repo":{"command":"/usr/bin/python3","args":["x"]}}}`)
@@ -527,8 +526,8 @@ func TestAddAsksWhenAGroupIsIncomplete(t *testing.T) {
 
 	setup()
 	f.add(t, "y\n", Options{Client: "claude"})
-	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read", "write"}) {
-		t.Errorf("accepted: groups %v (git_commit must not come back)", g)
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read"}) {
+		t.Errorf("accepted: groups %v (incomplete write group must not be added)", g)
 	}
 }
 
@@ -671,5 +670,39 @@ func TestAddAgainReusesRegisteredClient(t *testing.T) {
 	}
 	if serversIn(t, f.ag)["repo"] != nil {
 		t.Error("antigravity should not have been added automatically")
+	}
+}
+
+func TestAddGitRepoGetsGitRead(t *testing.T) {
+	f := newAddFixture(t)
+	mkdir(t, filepath.Join(f.repo, ".git"))
+
+	// mcp add (without -w) in a git repo gets ["read", "git_read"].
+	out := f.add(t, "", Options{Client: "claude"})
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read", "git_read"}) {
+		t.Errorf("groups = %v, want [read git_read]", g)
+	}
+	if !strings.Contains(out, "(read-only + git)") {
+		t.Errorf("output missing read-only + git:\n%s", out)
+	}
+
+	// mcp status shows "read +" and "+ = more tools (git)".
+	var statusOut strings.Builder
+	if err := Status(Options{Dir: f.repo, Client: "claude"}, NewUI(strings.NewReader(""), &statusOut, false)); err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	for _, want := range []string{"read +", "+ = more tools (git)"} {
+		if !strings.Contains(statusOut.String(), want) {
+			t.Errorf("status output missing %q:\n%s", want, statusOut.String())
+		}
+	}
+
+	// Upgrading with -w replaces git_read with git (no duplicate git_read).
+	outW := f.add(t, "", Options{Client: "claude", Write: true})
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read", "write", "git"}) {
+		t.Errorf("after -w: groups = %v, want [read write git]", g)
+	}
+	if !strings.Contains(outW, "(read + write + git)") {
+		t.Errorf("-w output:\n%s", outW)
 	}
 }

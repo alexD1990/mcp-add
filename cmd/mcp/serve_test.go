@@ -131,7 +131,7 @@ func TestServeOldPythonServer(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	want := "read_file,list_directory,search_content,write_file,edit_file,git_status,git_diff,git_log,git_commit"
+	want := "read_file,list_directory,search_content,write_file,edit_file,git_status,git_diff,git_log,git_commit,git_branch"
 	if got := strings.Join(toolNames(t, res["2"]), ","); got != want {
 		t.Errorf("tools from server.py: %s", got)
 	}
@@ -142,8 +142,8 @@ func TestServeOldPythonServer(t *testing.T) {
 
 func TestServeLeavesOutIncompleteAndCustomTools(t *testing.T) {
 	dir := t.TempDir()
-	py := legacyPy("read", "write", "git")
-	py = strings.Replace(py, "def git_commit(", "def _no_commit(", 1) // git group no longer complete
+	py := legacyPy("read", "write")
+	py = strings.Replace(py, "def edit_file(", "def _no_edit(", 1) // write group no longer complete
 	py += "\n@mcp.tool()\ndef my_tool() -> str:\n    return 'x'\n"
 	writeFile(t, filepath.Join(dir, ".mcp", "server.py"), py)
 
@@ -151,10 +151,10 @@ func TestServeLeavesOutIncompleteAndCustomTools(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	if got := strings.Join(toolNames(t, res["2"]), ","); got != "read_file,list_directory,search_content,write_file,edit_file" {
+	if got := strings.Join(toolNames(t, res["2"]), ","); got != "read_file,list_directory,search_content" {
 		t.Errorf("tools: %s", got)
 	}
-	if !strings.Contains(stderr, "git_status, git_diff, git_log, _no_commit, my_tool") {
+	if !strings.Contains(stderr, "write_file, _no_edit, my_tool") {
 		t.Errorf("stderr should name what was left out: %q", stderr)
 	}
 }
