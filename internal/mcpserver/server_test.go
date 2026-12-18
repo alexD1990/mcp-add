@@ -433,7 +433,7 @@ func TestPanicInToolIsAnError(t *testing.T) {
 
 func TestBigMessage(t *testing.T) {
 	dir := t.TempDir()
-	c := start(t, dir, allGroups)
+	c := start(t, dir, allGroups, func(s *Server) { s.maxReadLines = -1 })
 	content := strings.Repeat("æøå <&> \"x\"\n", 200_000) // ~2.4 MB, needs escaping
 	text, isErr := c.call("write_file", map[string]any{"path": "big.txt", "content": content})
 	if isErr {

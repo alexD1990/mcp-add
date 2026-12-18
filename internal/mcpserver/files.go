@@ -34,6 +34,20 @@ func (s *Server) fileLimit() int64 {
 	return defaultMaxFileBytes
 }
 
+func (s *Server) listLimit() int {
+	if s.maxListEntries > 0 {
+		return s.maxListEntries
+	}
+	return defaultMaxListEntries
+}
+
+func (s *Server) searchHitLimit() int {
+	if s.maxSearchHits > 0 {
+		return s.maxSearchHits
+	}
+	return defaultMaxSearchHits
+}
+
 // cleanRel turns a path argument into a clean, slash-separated path relative
 // to the folder, the way the Python server read it: "", "/" and "." are the
 // folder itself and leading slashes are dropped, so "/etc/passwd" means
@@ -177,12 +191,55 @@ func (s *Server) mkdirAll(rel string) error {
 
 // ── read ─────────────────────────────────────────────────────────────────────
 
+// splitLinesPreserve splits text into lines while keeping each line's original
+// line ending. A single trailing '\n' does not create an extra empty line.
+func splitLinesPreserve(text string) []string {
+	if text == "" {
+		return nil
+	}
+	var lines []string
+	rem := text
+	for len(rem) > 0 {
+		idx := strings.IndexByte(rem, '\n')
+		if idx < 0 {
+			lines = append(lines, rem)
+			break
+		}
+		lines = append(lines, rem[:idx+1])
+		rem = rem[idx+1:]
+	}
+	return lines
+}
+
+// countLines counts lines in text using the same rule as splitLinesPreserve.
+func countLines(text string) int {
+	if text == "" {
+		return 0
+	}
+	n := strings.Count(text, "\n")
+	if !strings.HasSuffix(text, "\n") {
+		n++
+	}
+	return n
+}
+
 func readFile(_ context.Context, s *Server, args json.RawMessage) Result {
 	var a struct {
-		Path string `json:"path"`
+		Path      string `json:"path"`
+		StartLine *int   `json:"start_line"`
+		EndLine   *int   `json:"end_line"`
 	}
 	if msg := decodeArgs(args, &a, "path"); msg != "" {
 		return errorf("%s", msg)
+	}
+	if a.StartLine != nil && *a.StartLine < 1 {
+		return errorf("Error: start_line must be >= 1")
+	}
+	if a.EndLine != nil && *a.EndLine < 1 {
+		return errorf("Error: end_line must be >= 1")
+	}
+	if a.StartLine != nil && a.EndLine != nil && *a.EndLine < *a.StartLine {
+		return errorf("Error: end_line must be >= start_line")
 	}
 	rel, ok := cleanRel(a.Path)
 	if !ok {
@@ -209,15 +266,70 @@ func readFile(_ context.Context, s *Server, args json.RawMessage) Result {
 	if enc.isUTF8() {
 		text = strings.ToValidUTF8(text, "\uFFFD")
 	}
-	return Result{Text: text}
+
+	// Fast path: full file with no line range and within limits is returned byte-exact.
+	if a.StartLine == nil && a.EndLine == nil &&
+		(s.maxReadLines <= 0 || (countLines(text) <= s.maxReadLines && utf8.RuneCountInString(text) <= maxOutput)) {
+		return Result{Text: text}
+	}
+
+	if len(text) == 0 {
+		if a.StartLine != nil && *a.StartLine > 1 {
+			return errorf("Error: start_line %d exceeds file length (0 lines)", *a.StartLine)
+		}
+		return Result{Text: ""}
+	}
+
+	lines := splitLinesPreserve(text)
+	totalLines := len(lines)
+	if a.StartLine != nil && *a.StartLine > totalLines {
+		return errorf("Error: start_line %d exceeds file length (%d lines)", *a.StartLine, totalLines)
+	}
+	start := 1
+	if a.StartLine != nil {
+		start = *a.StartLine
+	}
+	var end int
+	switch {
+	case a.EndLine != nil:
+		end = min(*a.EndLine, totalLines)
+	case s.maxReadLines > 0:
+		end = min(start+s.maxReadLines-1, totalLines)
+	default:
+		end = totalLines
+	}
+
+	out := truncate(strings.Join(lines[start-1:end], ""))
+	if start > 1 || end < totalLines {
+		out = strings.TrimSuffix(out, "\n")
+		out = strings.TrimSuffix(out, "\r")
+		out += fmt.Sprintf("\n... (showing lines %d-%d of %d; pass start_line and end_line to read more)", start, end, totalLines)
+	}
+	return Result{Text: out}
 }
 
 func listDirectory(_ context.Context, s *Server, args json.RawMessage) Result {
 	var a struct {
-		Path string `json:"path"`
+		Path  string `json:"path"`
+		Depth *int   `json:"depth"`
+		Glob  string `json:"glob"`
 	}
 	if msg := decodeArgs(args, &a, "path"); msg != "" {
 		return errorf("%s", msg)
+	}
+	depth := 1
+	if a.Depth != nil {
+		depth = *a.Depth
+	}
+	if depth < 1 {
+		depth = 1
+	} else if depth > 5 {
+		depth = 5
+	}
+	if a.Glob != "" {
+		if _, err := path.Match(a.Glob, "x"); err != nil {
+			return errorf("Error: invalid glob pattern: %s", a.Glob)
+		}
 	}
 	rel, ok := cleanRel(a.Path)
 	if !ok {
@@ -234,34 +346,156 @@ func listDirectory(_ context.Context, s *Server, args json.RawMessage) Result {
 	if err != nil || !fi.IsDir() {
 		return errorf("Error: not a directory: %s", a.Path)
 	}
-	entries, err := fs.ReadDir(fsys, rel)
-	if err != nil {
-		return errorf("Error: %v", err)
-	}
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		isDir := e.IsDir()
-		if e.Type()&fs.ModeSymlink != 0 {
-			if fi, err := fs.Stat(fsys, path.Join(rel, e.Name())); err == nil && fi.IsDir() {
-				isDir = true
+
+	limit := s.listLimit()
+	if depth == 1 && a.Glob == "" {
+		entries, err := fs.ReadDir(fsys, rel)
+		if err != nil {
+			return errorf("Error: %v", err)
+		}
+		truncated := false
+		if len(entries) > limit {
+			entries = entries[:limit]
+			truncated = true
+		}
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			isDir := e.IsDir()
+			if e.Type()&fs.ModeSymlink != 0 {
+				if fi, err := fs.Stat(fsys, path.Join(rel, e.Name())); err == nil && fi.IsDir() {
+					isDir = true
+				}
+			}
+			if isDir {
+				names = append(names, e.Name()+"/")
+			} else {
+				names = append(names, e.Name())
 			}
 		}
-		if isDir {
-			names = append(names, e.Name()+"/")
-		} else {
-			names = append(names, e.Name())
+		out := strings.Join(names, "\n")
+		if truncated {
+			out += fmt.Sprintf("\n... (showing %d entries; narrow path, depth or glob)", len(names))
+		}
+		return textResult(out)
+	}
+
+	var names []string
+	truncated := false
+	var walk func(dir, prefix string, curDepth int)
+	walk = func(dir, prefix string, curDepth int) {
+		entries, err := fs.ReadDir(fsys, dir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if truncated {
+				return
+			}
+			name := e.Name()
+			fullPath := path.Join(dir, name)
+			relEntry := name
+			if prefix != "" {
+				relEntry = prefix + "/" + name
+			}
+			isSymlink := e.Type()&fs.ModeSymlink != 0
+			isDir := e.IsDir()
+			if isSymlink {
+				fi, err := fs.Stat(fsys, fullPath)
+				if err != nil {
+					continue // escapes(err) or broken symlink
+				}
+				isDir = fi.IsDir()
+			}
+
+			include := true
+			if a.Glob != "" {
+				include, _ = path.Match(a.Glob, name)
+			}
+			if include {
+				if len(names) >= limit {
+					truncated = true
+					return
+				}
+				if isDir {
+					names = append(names, relEntry+"/")
+				} else {
+					names = append(names, relEntry)
+				}
+			}
+
+			if isDir && !isSymlink && curDepth < depth && !skipDirs[name] {
+				walk(fullPath, relEntry, curDepth+1)
+			}
 		}
 	}
-	return textResult(strings.Join(names, "\n"))
+	walk(rel, "", 1)
+
+	out := strings.Join(names, "\n")
+	if truncated {
+		out += fmt.Sprintf("\n... (showing %d entries; narrow path, depth or glob)", len(names))
+	}
+	return textResult(out)
+}
+
+func clipMatchLine(line, query string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(line) <= maxRunes {
+		return line
+	}
+	runes := []rune(line)
+	byteIdx := strings.Index(line, query)
+	if byteIdx < 0 {
+		return string(runes[:maxRunes]) + "..."
+	}
+	matchStart := utf8.RuneCountInString(line[:byteIdx])
+	matchLen := utf8.RuneCountInString(query)
+	if matchLen >= maxRunes {
+		var b strings.Builder
+		if matchStart > 0 {
+			b.WriteString("...")
+		}
+		b.WriteString(string(runes[matchStart : matchStart+matchLen]))
+		if matchStart+matchLen < len(runes) {
+			b.WriteString("...")
+		}
+		return b.String()
+	}
+	ctx := (maxRunes - matchLen) / 2
+	start := matchStart - ctx
+	if start < 0 {
+		start = 0
+	}
+	end := start + maxRunes
+	if end > len(runes) {
+		end = len(runes)
+		start = max(0, end-maxRunes)
+	}
+	var b strings.Builder
+	if start > 0 {
+		b.WriteString("...")
+	}
+	b.WriteString(string(runes[start:end]))
+	if end < len(runes) {
+		b.WriteString("...")
+	}
+	return b.String()
 }
 
 func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result {
 	var a struct {
 		Path  string `json:"path"`
 		Query string `json:"query"`
+		Glob  string `json:"glob"`
 	}
 	if msg := decodeArgs(args, &a, "path", "query"); msg != "" {
 		return errorf("%s", msg)
+	}
+	if a.Query == "" {
+		return errorf("Error: query must not be empty")
+	}
+	if a.Glob != "" {
+		if _, err := path.Match(a.Glob, "x"); err != nil {
+			return errorf("Error: invalid glob pattern: %s", a.Glob)
+		}
 	}
 	rel, ok := cleanRel(a.Path)
 	if !ok {
@@ -284,9 +518,15 @@ func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result 
 		}
 	}
 
+	const maxExtraCount = 5000
 	limit := s.fileLimit()
+	maxHits := s.searchHitLimit()
 	var hits []string
 	totalRunes := 0
+	capped := false
+	extraHits := 0
+	extraLimitHit := false
+
 	err = fs.WalkDir(fsys, rel, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -299,6 +539,11 @@ func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result 
 				return fs.SkipDir
 			}
 			return nil
+		}
+		if a.Glob != "" {
+			if ok, _ := path.Match(a.Glob, d.Name()); !ok {
+				return nil
+			}
 		}
 		var info fs.FileInfo
 		if !d.Type().IsRegular() { // a symlink: only to a file inside the folder
@@ -334,13 +579,25 @@ func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result 
 			}
 			line = strings.TrimSuffix(line, "\r")
 			if strings.Contains(line, a.Query) {
-				hit := fmt.Sprintf("%s:%d: %s", p, lineNo, line)
-				if len(hits) > 0 {
-					totalRunes++ // '\n'
+				if !capped {
+					clipped := clipMatchLine(line, a.Query, maxSearchLineRunes)
+					hit := fmt.Sprintf("%s:%d: %s", p, lineNo, clipped)
+					addRunes := utf8.RuneCountInString(hit)
+					if len(hits) > 0 {
+						addRunes++ // '\n'
+					}
+					if len(hits) < maxHits && (len(hits) == 0 || totalRunes+addRunes <= maxOutput) {
+						hits = append(hits, hit)
+						totalRunes += addRunes
+					} else {
+						capped = true
+						extraHits++
+					}
+				} else {
+					extraHits++
 				}
-				totalRunes += utf8.RuneCountInString(hit)
-				hits = append(hits, hit)
-				if totalRunes > maxOutput {
+				if extraHits >= maxExtraCount {
+					extraLimitHit = true
 					return errSearchLimit
 				}
 			}
@@ -359,7 +616,15 @@ func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result 
 	if len(hits) == 0 {
 		return textResult("No matches.")
 	}
-	return textResult(truncate(strings.Join(hits, "\n")))
+	out := truncate(strings.Join(hits, "\n"))
+	if extraHits > 0 {
+		if extraLimitHit {
+			out += fmt.Sprintf("\n... (+%d+ more matches; narrow path, glob or query)", extraHits)
+		} else {
+			out += fmt.Sprintf("\n... (+%d more matches; narrow path, glob or query)", extraHits)
+		}
+	}
+	return textResult(out)
 }
 
 // ── write ────────────────────────────────────────────────────────────────────
@@ -407,15 +672,78 @@ func writeFile(_ context.Context, s *Server, args json.RawMessage) Result {
 	return textResult(fmt.Sprintf("Wrote %d chars to %s", utf8.RuneCountInString(a.Content), rel))
 }
 
-func editFile(_ context.Context, s *Server, args json.RawMessage) Result {
-	var a struct {
-		Path    string `json:"path"`
-		OldText string `json:"old_text"`
-		NewText string `json:"new_text"`
+// matchLines returns the 1-based line numbers of up to maxLines
+// non-overlapping occurrences of substr in text.
+func matchLines(text, substr string, maxLines int) []int {
+	if substr == "" || maxLines <= 0 {
+		return nil
 	}
-	if msg := decodeArgs(args, &a, "path", "old_text", "new_text"); msg != "" {
+	var lines []int
+	lineNo := 1
+	pos := 0
+	for len(lines) < maxLines {
+		idx := strings.Index(text[pos:], substr)
+		if idx < 0 {
+			break
+		}
+		lineNo += strings.Count(text[pos:pos+idx], "\n")
+		lines = append(lines, lineNo)
+		next := pos + idx + len(substr)
+		lineNo += strings.Count(text[pos+idx:next], "\n")
+		pos = next
+	}
+	return lines
+}
+
+func editFile(_ context.Context, s *Server, args json.RawMessage) Result {
+	type editOp struct {
+		OldText *string `json:"old_text"`
+		NewText *string `json:"new_text"`
+	}
+	var a struct {
+		Path    string   `json:"path"`
+		OldText *string  `json:"old_text"`
+		NewText *string  `json:"new_text"`
+		Edits   []editOp `json:"edits"`
+	}
+	if msg := decodeArgs(args, &a, "path"); msg != "" {
 		return errorf("%s", msg)
 	}
+	type pair struct {
+		oldText string
+		newText string
+	}
+	var ops []pair
+	if len(a.Edits) > 0 {
+		if a.OldText != nil || a.NewText != nil {
+			return errorf("Error: pass either old_text/new_text or edits, not both")
+		}
+		ops = make([]pair, len(a.Edits))
+		for i, e := range a.Edits {
+			if e.OldText == nil {
+				return errorf("Error: edit %d: missing argument: old_text", i+1)
+			}
+			if e.NewText == nil {
+				return errorf("Error: edit %d: missing argument: new_text", i+1)
+			}
+			if *e.OldText == "" {
+				return errorf("Error: edit %d: old_text must not be empty", i+1)
+			}
+			ops[i] = pair{oldText: *e.OldText, newText: *e.NewText}
+		}
+	} else {
+		if a.OldText == nil {
+			return errorf("Error: missing argument: old_text")
+		}
+		if a.NewText == nil {
+			return errorf("Error: missing argument: new_text")
+		}
+		if *a.OldText == "" {
+			return errorf("Error: old_text must not be empty")
+		}
+		ops = []pair{{oldText: *a.OldText, newText: *a.NewText}}
+	}
+
 	rel, ok := cleanRel(a.Path)
 	if !ok {
 		return errorf(errOutside)
@@ -445,21 +773,39 @@ func editFile(_ context.Context, s *Server, args json.RawMessage) Result {
 	// decoded, and written back the same way.
 	text, enc := decodeText(data)
 
-	oldText, newText := a.OldText, a.NewText
-	count := strings.Count(text, oldText)
-	if count == 0 && strings.Contains(text, "\r\n") && strings.Contains(oldText, "\n") {
-		// The model sends \n, the file has \r\n: match in the file's style.
-		crlf := func(s string) string {
-			return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+	crlf := func(s string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\n", "\r\n")
+	}
+	for i, op := range ops {
+		oldText, newText := op.oldText, op.newText
+		count := strings.Count(text, oldText)
+		if count == 0 && strings.Contains(text, "\r\n") && strings.Contains(oldText, "\n") {
+			// The model sends \n, the file has \r\n: match in the file's style.
+			oldText, newText = crlf(oldText), crlf(newText)
+			count = strings.Count(text, oldText)
 		}
-		oldText, newText = crlf(oldText), crlf(newText)
-		count = strings.Count(text, oldText)
+		prefix := ""
+		if len(ops) > 1 {
+			prefix = fmt.Sprintf("edit %d: ", i+1)
+		}
+		if count == 0 {
+			return errorf("Error: %sold_text found 0 times (must be exactly 1)", prefix)
+		}
+		if count > 1 {
+			nums := matchLines(text, oldText, 5)
+			parts := make([]string, len(nums))
+			for j, n := range nums {
+				parts[j] = fmt.Sprint(n)
+			}
+			return errorf("Error: %sold_text found %d times (at lines %s; must be exactly 1)", prefix, count, strings.Join(parts, ", "))
+		}
+		text = strings.Replace(text, oldText, newText, 1)
 	}
-	if count != 1 {
-		return errorf("Error: old_text found %d times (must be exactly 1)", count)
-	}
-	if err := s.writeAll(rel, encodeText(strings.Replace(text, oldText, newText, 1), enc)); err != nil {
+	if err := s.writeAll(rel, encodeText(text, enc)); err != nil {
 		return errorf("Error: %v", err)
+	}
+	if len(ops) > 1 {
+		return textResult(fmt.Sprintf("Applied %d edits to %s", len(ops), rel))
 	}
 	return textResult("Edited " + rel)
 }

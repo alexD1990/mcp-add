@@ -35,9 +35,13 @@ const maxLine = 64 << 20
 
 // Default resource bounds on a Server; fields on Server so tests can lower them.
 const (
-	defaultMaxFileBytes = 16 << 20 // largest file read_file, edit_file or search_content loads
-	defaultMaxRunBytes  = 1 << 20  // max stdout or stderr buffered per external command
-	maxConcurrentRuns   = 4        // max external commands running at once
+	defaultMaxFileBytes   = 16 << 20 // largest file read_file, edit_file or search_content loads
+	defaultMaxRunBytes    = 1 << 20  // max stdout or stderr buffered per external command
+	maxConcurrentRuns     = 4        // max external commands running at once
+	defaultMaxReadLines   = 500
+	defaultMaxListEntries = 200
+	defaultMaxSearchHits  = 100
+	maxSearchLineRunes    = 250
 )
 
 // JSON-RPC error codes.
@@ -61,9 +65,12 @@ type Server struct {
 	root          *os.Root
 	tools         []*Tool
 	log           io.Writer
-	maxLine       int
-	maxFileBytes  int64
-	maxRunBytes   int
+	maxLine        int
+	maxFileBytes   int64
+	maxRunBytes    int
+	maxReadLines   int
+	maxListEntries int
+	maxSearchHits  int
 
 	fsMu   sync.RWMutex  // serializes file writes against reads and git_commit
 	gitMu  sync.Mutex    // serializes git commands so .git/index.lock never races
@@ -100,9 +107,12 @@ func New(dir, name, version string, groups []string, log io.Writer) (*Server, er
 		name: name, version: version,
 		base: abs, realBase: real, root: root,
 		tools: tools, log: log,
-		maxLine:      maxLine,
-		maxFileBytes: defaultMaxFileBytes,
-		maxRunBytes:  defaultMaxRunBytes,
+		maxLine:        maxLine,
+		maxFileBytes:   defaultMaxFileBytes,
+		maxRunBytes:    defaultMaxRunBytes,
+		maxReadLines:   defaultMaxReadLines,
+		maxListEntries: defaultMaxListEntries,
+		maxSearchHits:  defaultMaxSearchHits,
 		runSem:       make(chan struct{}, maxConcurrentRuns),
 		calls:        map[string][]*activeCall{},
 	}, nil

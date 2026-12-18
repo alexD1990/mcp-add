@@ -22,11 +22,13 @@ func errorf(format string, a ...any) Result {
 
 // Param is one argument of a tool.
 type Param struct {
-	Name     string
-	Type     string // JSON Schema type: string, boolean, integer, array
-	Items    string // element type when Type is array
-	Required bool
-	Default  any
+	Name        string
+	Type        string  // JSON Schema type: string, boolean, integer, array
+	Description string  // optional hint for the model
+	Items       string  // element type when Type is array of scalars
+	ItemParams  []Param // element object properties when Type is array of objects
+	Required    bool
+	Default     any
 }
 
 // Tool is one tool, in a group.
@@ -38,12 +40,17 @@ type Tool struct {
 	call        func(ctx context.Context, s *Server, args json.RawMessage) Result
 }
 
-func (t *Tool) schema() map[string]any {
+func paramsSchema(params []Param) map[string]any {
 	props := map[string]any{}
 	var required []string
-	for _, p := range t.Params {
+	for _, p := range params {
 		prop := map[string]any{"type": p.Type}
-		if p.Items != "" {
+		if p.Description != "" {
+			prop["description"] = p.Description
+		}
+		if len(p.ItemParams) > 0 {
+			prop["items"] = paramsSchema(p.ItemParams)
+		} else if p.Items != "" {
 			prop["items"] = map[string]any{"type": p.Items}
 		}
 		if p.Default != nil {
@@ -61,6 +68,10 @@ func (t *Tool) schema() map[string]any {
 	return s
 }
 
+func (t *Tool) schema() map[string]any {
+	return paramsSchema(t.Params)
+}
+
 // Groups are the tool groups, in the order they are shown.
 var Groups = []string{"read", "write", "git", "go"}
 
@@ -71,15 +82,23 @@ var allTools = []*Tool{
 		Name:        "read_file",
 		Description: "Read and return the contents of a file (path relative to the repo root).",
 		Group:       "read",
-		Params:      []Param{{Name: "path", Type: "string", Required: true}},
-		call:        readFile,
+		Params: []Param{
+			{Name: "path", Type: "string", Required: true},
+			{Name: "start_line", Type: "integer", Description: "First line to read (1-based)."},
+			{Name: "end_line", Type: "integer", Description: "Last line to read (1-based, inclusive)."},
+		},
+		call: readFile,
 	},
 	{
 		Name:        "list_directory",
 		Description: "List files and directories in a directory. Directories end with '/'.",
 		Group:       "read",
-		Params:      []Param{{Name: "path", Type: "string", Required: true}},
-		call:        listDirectory,
+		Params: []Param{
+			{Name: "path", Type: "string", Required: true},
+			{Name: "depth", Type: "integer", Default: 1, Description: "Directory depth to list (1-5)."},
+			{Name: "glob", Type: "string", Description: "Optional filename pattern (e.g. '*.go')."},
+		},
+		call: listDirectory,
 	},
 	{
 		Name:        "search_content",
@@ -88,6 +107,7 @@ var allTools = []*Tool{
 		Params: []Param{
 			{Name: "path", Type: "string", Required: true},
 			{Name: "query", Type: "string", Required: true},
+			{Name: "glob", Type: "string", Description: "Optional filename pattern to filter searched files (e.g. '*.go')."},
 		},
 		call: searchContent,
 	},
@@ -107,8 +127,17 @@ var allTools = []*Tool{
 		Group:       "write",
 		Params: []Param{
 			{Name: "path", Type: "string", Required: true},
-			{Name: "old_text", Type: "string", Required: true},
-			{Name: "new_text", Type: "string", Required: true},
+			{Name: "old_text", Type: "string", Description: "Exact text to replace (for a single edit)."},
+			{Name: "new_text", Type: "string", Description: "Replacement text (for a single edit)."},
+			{
+				Name:        "edits",
+				Type:        "array",
+				Description: "Multiple replacements in the same file, applied in order atomically.",
+				ItemParams: []Param{
+					{Name: "old_text", Type: "string", Required: true},
+					{Name: "new_text", Type: "string", Required: true},
+				},
+			},
 		},
 		call: editFile,
 	},
