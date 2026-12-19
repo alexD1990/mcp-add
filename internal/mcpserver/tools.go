@@ -22,11 +22,13 @@ func errorf(format string, a ...any) Result {
 
 // Param is one argument of a tool.
 type Param struct {
-	Name     string
-	Type     string // JSON Schema type: string, boolean, integer, array
-	Items    string // element type when Type is array
-	Required bool
-	Default  any
+	Name        string
+	Type        string  // JSON Schema type: string, boolean, integer, array
+	Description string  // optional hint for the model
+	Items       string  // element type when Type is array of scalars
+	ItemParams  []Param // element object properties when Type is array of objects
+	Required    bool
+	Default     any
 }
 
 // Tool is one tool, in a group.
@@ -38,12 +40,17 @@ type Tool struct {
 	call        func(ctx context.Context, s *Server, args json.RawMessage) Result
 }
 
-func (t *Tool) schema() map[string]any {
+func paramsSchema(params []Param) map[string]any {
 	props := map[string]any{}
 	var required []string
-	for _, p := range t.Params {
+	for _, p := range params {
 		prop := map[string]any{"type": p.Type}
-		if p.Items != "" {
+		if p.Description != "" {
+			prop["description"] = p.Description
+		}
+		if len(p.ItemParams) > 0 {
+			prop["items"] = paramsSchema(p.ItemParams)
+		} else if p.Items != "" {
 			prop["items"] = map[string]any{"type": p.Items}
 		}
 		if p.Default != nil {
@@ -61,8 +68,12 @@ func (t *Tool) schema() map[string]any {
 	return s
 }
 
+func (t *Tool) schema() map[string]any {
+	return paramsSchema(t.Params)
+}
+
 // Groups are the tool groups, in the order they are shown.
-var Groups = []string{"read", "write", "git", "go"}
+var Groups = []string{"read", "git_read", "write", "git", "go", "python"}
 
 // allTools is every built-in tool, in the order the apps see them. The
 // descriptions are the ones the Python server had, so models behave the same.
@@ -71,15 +82,23 @@ var allTools = []*Tool{
 		Name:        "read_file",
 		Description: "Read and return the contents of a file (path relative to the repo root).",
 		Group:       "read",
-		Params:      []Param{{Name: "path", Type: "string", Required: true}},
-		call:        readFile,
+		Params: []Param{
+			{Name: "path", Type: "string", Required: true},
+			{Name: "start_line", Type: "integer", Description: "First line to read (1-based)."},
+			{Name: "end_line", Type: "integer", Description: "Last line to read (1-based, inclusive)."},
+		},
+		call: readFile,
 	},
 	{
 		Name:        "list_directory",
 		Description: "List files and directories in a directory. Directories end with '/'.",
 		Group:       "read",
-		Params:      []Param{{Name: "path", Type: "string", Required: true}},
-		call:        listDirectory,
+		Params: []Param{
+			{Name: "path", Type: "string", Required: true},
+			{Name: "depth", Type: "integer", Default: 1, Description: "Directory depth to list (1-5)."},
+			{Name: "glob", Type: "string", Description: "Optional filename pattern (e.g. '*.go')."},
+		},
+		call: listDirectory,
 	},
 	{
 		Name:        "search_content",
@@ -88,6 +107,7 @@ var allTools = []*Tool{
 		Params: []Param{
 			{Name: "path", Type: "string", Required: true},
 			{Name: "query", Type: "string", Required: true},
+			{Name: "glob", Type: "string", Description: "Optional filename pattern to filter searched files (e.g. '*.go')."},
 		},
 		call: searchContent,
 	},
@@ -107,30 +127,46 @@ var allTools = []*Tool{
 		Group:       "write",
 		Params: []Param{
 			{Name: "path", Type: "string", Required: true},
-			{Name: "old_text", Type: "string", Required: true},
-			{Name: "new_text", Type: "string", Required: true},
+			{Name: "old_text", Type: "string", Description: "Exact text to replace (for a single edit)."},
+			{Name: "new_text", Type: "string", Description: "Replacement text (for a single edit)."},
+			{
+				Name:        "edits",
+				Type:        "array",
+				Description: "Multiple replacements in the same file, applied in order atomically.",
+				ItemParams: []Param{
+					{Name: "old_text", Type: "string", Required: true},
+					{Name: "new_text", Type: "string", Required: true},
+				},
+			},
 		},
 		call: editFile,
 	},
 	{
 		Name:        "git_status",
 		Description: "Show git status (short format with branch).",
-		Group:       "git",
+		Group:       "git_read",
 		call:        gitStatus,
 	},
 	{
 		Name:        "git_diff",
 		Description: "Show unstaged changes, or staged changes if staged=True.",
-		Group:       "git",
-		Params:      []Param{{Name: "staged", Type: "boolean", Default: false}},
-		call:        gitDiff,
+		Group:       "git_read",
+		Params: []Param{
+			{Name: "staged", Type: "boolean", Default: false},
+			{Name: "ref", Type: "string", Description: "Optional commit or range to diff against (e.g. 'HEAD~1' or 'main..HEAD')."},
+			{Name: "path", Type: "string", Description: "Optional file or directory path to restrict the diff."},
+		},
+		call: gitDiff,
 	},
 	{
 		Name:        "git_log",
 		Description: "Show the most recent commits.",
-		Group:       "git",
-		Params:      []Param{{Name: "count", Type: "integer", Default: 10}},
-		call:        gitLog,
+		Group:       "git_read",
+		Params: []Param{
+			{Name: "count", Type: "integer", Default: 10},
+			{Name: "path", Type: "string", Description: "Optional file or directory path to show history for."},
+		},
+		call: gitLog,
 	},
 	{
 		Name:        "git_commit",
@@ -143,6 +179,17 @@ var allTools = []*Tool{
 		call: gitCommit,
 	},
 	{
+		Name:        "git_branch",
+		Description: "List, switch, create, or delete local git branches. Does not push or force-delete unmerged branches.",
+		Group:       "git",
+		Params: []Param{
+			{Name: "action", Type: "string", Default: "list", Description: "One of 'list', 'switch', 'create', or 'delete'."},
+			{Name: "name", Type: "string", Description: "Branch name (required for 'switch', 'create', and 'delete')."},
+			{Name: "from", Type: "string", Description: "Optional starting branch or commit when action is 'create'."},
+		},
+		call: gitBranch,
+	},
+	{
 		Name:        "go_build",
 		Description: "Run 'go build ./...' in the repo.",
 		Group:       "go",
@@ -152,40 +199,102 @@ var allTools = []*Tool{
 		Name:        "go_test",
 		Description: "Run 'go test ./...' in the repo.",
 		Group:       "go",
-		call:        goTest,
+		Params: []Param{
+			{Name: "path", Type: "string", Description: "Optional package directory to test (e.g. 'internal/mcpserver' or 'internal/...'). Defaults to './...'."},
+			{Name: "filter", Type: "string", Description: "Optional test name regex passed to 'go test -run'."},
+		},
+		call: goTest,
 	},
+	{
+		Name:        "pytest",
+		Description: "Run pytest in the repo (uses project .venv/venv automatically if present).",
+		Group:       "python",
+		Params: []Param{
+			{Name: "path", Type: "string", Description: "Optional test file or directory (e.g. 'tests/test_api.py')."},
+			{Name: "filter", Type: "string", Description: "Optional expression passed to 'pytest -k'."},
+		},
+		call: runPytest,
+	},
+}
+
+func toolInGroup(t *Tool, group string) bool {
+	return t.Group == group || (group == "git" && t.Group == "git_read")
 }
 
 // GroupTools returns the names of the tools in group.
 func GroupTools(group string) []string {
 	var names []string
 	for _, t := range allTools {
-		if t.Group == group {
+		if toolInGroup(t, group) {
 			names = append(names, t.Name)
 		}
 	}
 	return names
 }
 
-// CompleteGroups returns the groups whose every tool is in names, and the
-// names that are in no complete group (tools of an incomplete group, or
-// tools that aren't ours).
+// legacyTools are the built-in tools that the old Python server.py generator
+// could emit. Newer tools like pytest and standalone git_branch are excluded
+// so user-defined tools with those names in a legacy server.py are kept as
+// custom tools.
+var legacyTools = map[string]bool{
+	"read_file":      true,
+	"list_directory": true,
+	"search_content": true,
+	"write_file":     true,
+	"edit_file":      true,
+	"git_status":     true,
+	"git_diff":       true,
+	"git_log":        true,
+	"git_commit":     true,
+	"go_build":       true,
+	"go_test":        true,
+}
+
+// IsLegacyTool reports whether name is one of the built-in tools that legacy
+// Python .mcp/server.py files could contain.
+func IsLegacyTool(name string) bool {
+	return legacyTools[name]
+}
+
+// CompleteGroups returns the legacy groups whose every tool is in names, and
+// the names that are in no complete group (tools of an incomplete group, or
+// tools that aren't legacy built-ins).
 func CompleteGroups(names []string) (groups, rest []string) {
 	have := map[string]bool{}
 	for _, n := range names {
 		have[n] = true
 	}
+	matched := map[string]bool{}
 	inGroup := map[string]bool{}
-	for _, g := range Groups {
+	// Only evaluate legacy-compatible groups (never "python", which server.py
+	// never generated). Evaluate "git" before "git_read" since "git" is a
+	// superset of "git_read".
+	evalOrder := []string{"read", "write", "git", "git_read", "go"}
+	for _, g := range evalOrder {
+		if g == "git_read" && matched["git"] {
+			continue
+		}
+		req := GroupTools(g)
+		if g == "git" {
+			// Accept the 4-tool v0.2 server.py git set (before git_branch existed).
+			req = []string{"git_status", "git_diff", "git_log", "git_commit"}
+		}
 		all := true
-		for _, n := range GroupTools(g) {
+		for _, n := range req {
 			all = all && have[n]
 		}
 		if all {
-			groups = append(groups, g)
+			matched[g] = true
 			for _, n := range GroupTools(g) {
-				inGroup[n] = true
+				if have[n] {
+					inGroup[n] = true
+				}
 			}
+		}
+	}
+	for _, g := range Groups {
+		if matched[g] {
+			groups = append(groups, g)
 		}
 	}
 	for _, n := range names {
@@ -210,8 +319,11 @@ func toolsFor(groups []string) ([]*Tool, error) {
 	}
 	var tools []*Tool
 	for _, t := range allTools {
-		if want[t.Group] {
-			tools = append(tools, t)
+		for g := range want {
+			if toolInGroup(t, g) {
+				tools = append(tools, t)
+				break
+			}
 		}
 	}
 	return tools, nil

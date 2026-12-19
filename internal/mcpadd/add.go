@@ -14,7 +14,7 @@ type Options struct {
 	Name       string // server name; default: directory name
 	Client     string // --client: "claude", "antigravity", a comma list, or "all"
 	ConfigPath string // explicit client config file (needs a single client)
-	Write      bool   // also add write, edit and git tools (+ go tools if go.mod exists)
+	Write      bool   // also add write, edit and git tools (+ go/python tools if detected)
 	Verbose    bool   // status: list every tool under each server
 }
 
@@ -68,6 +68,32 @@ func tooBroad(dir string) string {
 // TooBroad says why dir is no place for a server (a drive root, a home
 // folder, the folder holding all home folders), or "" if it's fine.
 func TooBroad(dir string) string { return tooBroad(dir) }
+
+func hasGitRepo(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil
+}
+
+func hasPythonProject(dir string) bool {
+	for _, name := range []string{
+		"pyproject.toml",
+		"pytest.ini",
+		".pytest.ini",
+		"tox.ini",
+		"conftest.py",
+		"setup.py",
+		"setup.cfg",
+	} {
+		if fileExists(filepath.Join(dir, name)) {
+			return true
+		}
+	}
+	if (fileExists(filepath.Join(dir, "requirements.txt")) || fileExists(filepath.Join(dir, "requirements-dev.txt"))) &&
+		(dirExists(filepath.Join(dir, "tests")) || dirExists(filepath.Join(dir, "test"))) {
+		return true
+	}
+	return false
+}
 
 // registeredHere reports whether an installed app (or one of targets) runs
 // dir's server (on either side of WSL).
@@ -144,10 +170,16 @@ func Run(opts Options, u *UI) error {
 		groups = []string{"read"}
 	}
 	groups = addGroups(groups, "read")
+	if !opts.Write && hasGitRepo(dir) {
+		groups = addGroups(groups, "git_read")
+	}
 	if opts.Write {
 		groups = addGroups(groups, "write", "git")
 		if fileExists(filepath.Join(dir, "go.mod")) {
 			groups = addGroups(groups, "go")
+		}
+		if hasPythonProject(dir) {
+			groups = addGroups(groups, "python")
 		}
 	}
 

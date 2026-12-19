@@ -105,16 +105,24 @@ func writeLocal(dir, name string, groups []string) error {
 
 // ── groups ───────────────────────────────────────────────────────────────────
 
-// sortGroups puts groups in the usual order (read, write, git, go) without
-// duplicates. Unknown groups go last.
+// sortGroups puts groups in the usual order (read, git_read, write, git, go,
+// python) without duplicates, normalizing away git_read when git is also
+// present. Unknown groups go last.
 func sortGroups(groups []string) []string {
+	hasGit := slices.Contains(groups, "git")
 	out := []string{}
 	for _, g := range mcpserver.Groups {
+		if g == "git_read" && hasGit {
+			continue
+		}
 		if slices.Contains(groups, g) {
 			out = append(out, g)
 		}
 	}
 	for _, g := range groups {
+		if g == "git_read" && hasGit {
+			continue
+		}
 		if !slices.Contains(out, g) {
 			out = append(out, g)
 		}
@@ -129,7 +137,7 @@ func addGroups(groups []string, more ...string) []string {
 // beyondRead reports whether groups give more than reading.
 func beyondRead(groups []string) bool {
 	for _, g := range groups {
-		if g != "read" {
+		if g != "read" && g != "git_read" {
 			return true
 		}
 	}
@@ -141,7 +149,11 @@ func groupTools(groups []string) []ToolGroup {
 	var out []ToolGroup
 	for _, g := range sortGroups(groups) {
 		if tools := mcpserver.GroupTools(g); len(tools) > 0 {
-			out = append(out, ToolGroup{g, tools})
+			name := g
+			if name == "git_read" {
+				name = "git"
+			}
+			out = append(out, ToolGroup{name, tools})
 		}
 	}
 	return out
@@ -164,21 +176,12 @@ func classifyLegacy(serverPy string) (groups, lost []string, kind legacyKind) {
 	groups, lost = mcpserver.CompleteGroups(ParseTools(serverPy))
 	kind = legacyClean
 	for _, t := range lost {
-		if !isBuiltinTool(t) {
+		if !mcpserver.IsLegacyTool(t) {
 			return groups, lost, legacyCustom
 		}
 		kind = legacyIncomplete
 	}
 	return groups, lost, kind
-}
-
-func isBuiltinTool(name string) bool {
-	for _, g := range mcpserver.Groups {
-		if slices.Contains(mcpserver.GroupTools(g), name) {
-			return true
-		}
-	}
-	return false
 }
 
 // retireScript moves .mcp/server.py aside as server.py.old, so changes made

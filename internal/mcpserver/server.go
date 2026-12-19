@@ -35,9 +35,13 @@ const maxLine = 64 << 20
 
 // Default resource bounds on a Server; fields on Server so tests can lower them.
 const (
-	defaultMaxFileBytes = 16 << 20 // largest file read_file, edit_file or search_content loads
-	defaultMaxRunBytes  = 1 << 20  // max stdout or stderr buffered per external command
-	maxConcurrentRuns   = 4        // max external commands running at once
+	defaultMaxFileBytes   = 16 << 20 // largest file read_file, edit_file or search_content loads
+	defaultMaxRunBytes    = 1 << 20  // max stdout or stderr buffered per external command
+	maxConcurrentRuns     = 4        // max external commands running at once
+	defaultMaxReadLines   = 500
+	defaultMaxListEntries = 200
+	defaultMaxSearchHits  = 100
+	maxSearchLineRunes    = 250
 )
 
 // JSON-RPC error codes.
@@ -55,15 +59,18 @@ type activeCall struct {
 
 // Server serves one project folder.
 type Server struct {
-	name, version string
-	base          string // the folder, as given (absolute)
-	realBase      string // the folder with symlinks resolved
-	root          *os.Root
-	tools         []*Tool
-	log           io.Writer
-	maxLine       int
-	maxFileBytes  int64
-	maxRunBytes   int
+	name, version  string
+	base           string // the folder, as given (absolute)
+	realBase       string // the folder with symlinks resolved
+	root           *os.Root
+	tools          []*Tool
+	log            io.Writer
+	maxLine        int
+	maxFileBytes   int64
+	maxRunBytes    int
+	maxReadLines   int
+	maxListEntries int
+	maxSearchHits  int
 
 	fsMu   sync.RWMutex  // serializes file writes against reads and git_commit
 	gitMu  sync.Mutex    // serializes git commands so .git/index.lock never races
@@ -77,8 +84,9 @@ type Server struct {
 }
 
 // New opens dir and makes a server with the tools in groups ("read",
-// "write", "git", "go"). name and version are shown to the app. log gets
-// diagnostics (the apps put a server's stderr in their MCP logs).
+// "git_read", "write", "git", "go", "python"). name and version are shown to
+// the app. log gets diagnostics (the apps put a server's stderr in their MCP
+// logs).
 func New(dir, name, version string, groups []string, log io.Writer) (*Server, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
@@ -100,11 +108,14 @@ func New(dir, name, version string, groups []string, log io.Writer) (*Server, er
 		name: name, version: version,
 		base: abs, realBase: real, root: root,
 		tools: tools, log: log,
-		maxLine:      maxLine,
-		maxFileBytes: defaultMaxFileBytes,
-		maxRunBytes:  defaultMaxRunBytes,
-		runSem:       make(chan struct{}, maxConcurrentRuns),
-		calls:        map[string][]*activeCall{},
+		maxLine:        maxLine,
+		maxFileBytes:   defaultMaxFileBytes,
+		maxRunBytes:    defaultMaxRunBytes,
+		maxReadLines:   defaultMaxReadLines,
+		maxListEntries: defaultMaxListEntries,
+		maxSearchHits:  defaultMaxSearchHits,
+		runSem:         make(chan struct{}, maxConcurrentRuns),
+		calls:          map[string][]*activeCall{},
 	}, nil
 }
 

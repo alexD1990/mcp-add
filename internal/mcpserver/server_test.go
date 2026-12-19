@@ -167,7 +167,7 @@ type listResult struct {
 	} `json:"tools"`
 }
 
-var allGroups = []string{"read", "write", "git", "go"}
+var allGroups = []string{"read", "write", "git", "go", "python"}
 
 func TestInitializeVersions(t *testing.T) {
 	c := start(t, t.TempDir(), []string{"read"})
@@ -263,8 +263,10 @@ func TestToolsList(t *testing.T) {
 		want   []string
 	}{
 		{[]string{"read"}, []string{"read_file", "list_directory", "search_content"}},
+		{[]string{"read", "git_read"}, []string{"read_file", "list_directory", "search_content", "git_status", "git_diff", "git_log"}},
+		{[]string{"git_read", "git"}, []string{"git_status", "git_diff", "git_log", "git_commit", "git_branch"}},
 		{allGroups, []string{"read_file", "list_directory", "search_content", "write_file", "edit_file",
-			"git_status", "git_diff", "git_log", "git_commit", "go_build", "go_test"}},
+			"git_status", "git_diff", "git_log", "git_commit", "git_branch", "go_build", "go_test", "pytest"}},
 		{nil, []string{}},
 	} {
 		c := start(t, t.TempDir(), tc.groups)
@@ -433,7 +435,7 @@ func TestPanicInToolIsAnError(t *testing.T) {
 
 func TestBigMessage(t *testing.T) {
 	dir := t.TempDir()
-	c := start(t, dir, allGroups)
+	c := start(t, dir, allGroups, func(s *Server) { s.maxReadLines = -1 })
 	content := strings.Repeat("æøå <&> \"x\"\n", 200_000) // ~2.4 MB, needs escaping
 	text, isErr := c.call("write_file", map[string]any{"path": "big.txt", "content": content})
 	if isErr {

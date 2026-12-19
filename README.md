@@ -48,8 +48,8 @@ That's it. Run `mcp status` to see your servers, and `mcp remove` in the folder 
 
 | Command | What it does |
 |---|---|
-| `mcp add` | Add a read-only server for this folder |
-| `mcp add -w` | Add one that can also write files, use git, and run `go build`/`go test` if there's a `go.mod` |
+| `mcp add` | Add a read-only server for this folder (plus git reading in a git repo) |
+| `mcp add -w` | Add one that can also write files, use git, and run `go build`/`go test` or `pytest` |
 | `mcp status` | List your servers per app, and offer to clean up broken ones |
 | `mcp status -v` | Same, with every tool listed |
 | `mcp remove` | Remove this folder's server from all apps, and delete its `.mcp/` folder |
@@ -72,10 +72,12 @@ All commands take a folder as the last argument, e.g. `mcp add -w ~/projects/oth
 | Tools | When |
 |---|---|
 | `read_file`, `list_directory`, `search_content` | always |
-| `write_file`, `edit_file`, `git_status`, `git_diff`, `git_log`, `git_commit` | with `-w` |
+| `git_status`, `git_diff`, `git_log` | in a git repo (or with `-w`) |
+| `write_file`, `edit_file`, `git_commit`, `git_branch` | with `-w` |
 | `go_build`, `go_test` | with `-w`, if the folder has a `go.mod` |
+| `pytest` | with `-w`, in a Python project |
 
-It can't write inside `.git/` or `.mcp/` (so it can't give itself more tools), `git_commit` never pushes, and it won't commit `.` (the whole folder). Both apps run the same server, so they get the same tools.
+It can't write inside `.git/` or `.mcp/` (so it can't give itself more tools). `git_commit` and `git_branch` never push, `git_commit` won't commit `.` (the whole folder), and `git_branch` won't force-delete unmerged branches. When enabled with `-w` in a Go or Python project, `go_build`, `go_test` and `pytest` run the project's own build and test code. Both apps run the same server, so they get the same tools.
 
 `mcp add` won't run in your home folder or the root of a drive, since the AI could then read everything there.
 

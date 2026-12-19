@@ -108,6 +108,134 @@ func TestGitTools(t *testing.T) {
 	}
 }
 
+func TestGitDiffAndLogWithPathAndRef(t *testing.T) {
+	dir := gitRepo(t)
+	writeFiles(t, dir, map[string]string{
+		"a.txt": "a1\n",
+		"b.txt": "b1\n",
+	})
+	gitOut(t, dir, "add", "a.txt", "b.txt")
+	gitOut(t, dir, "commit", "-q", "-m", "add a and b")
+
+	writeFiles(t, dir, map[string]string{
+		"a.txt": "a2\n",
+		"b.txt": "b2\n",
+	})
+
+	c := start(t, dir, []string{"read", "git_read"})
+
+	// git_diff restricted to a.txt only shows a.txt, not b.txt.
+	text, isErr := c.call("git_diff", map[string]any{"path": "a.txt"})
+	if isErr || !strings.Contains(text, "+a2") || strings.Contains(text, "+b2") {
+		t.Errorf("git_diff path=a.txt = %q (err=%v)", text, isErr)
+	}
+
+	// git_diff with ref="HEAD~1" shows changes since the first commit.
+	text, isErr = c.call("git_diff", map[string]any{"ref": "HEAD~1", "path": "a.txt"})
+	if isErr || !strings.Contains(text, "+a2") || strings.Contains(text, "b.txt") {
+		t.Errorf("git_diff ref=HEAD~1 path=a.txt = %q (err=%v)", text, isErr)
+	}
+
+	// Deleted tracked file can still be diffed by path.
+	if err := os.Remove(filepath.Join(dir, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr = c.call("git_diff", map[string]any{"path": "b.txt"})
+	if isErr || !strings.Contains(text, "-b1") {
+		t.Errorf("git_diff deleted file = %q (err=%v)", text, isErr)
+	}
+
+	// Safety: reject flag-like ref and escaping paths.
+	if text, isErr := c.call("git_diff", map[string]any{"ref": "--output=/tmp/x"}); !isErr || !strings.Contains(text, "invalid git ref") {
+		t.Errorf("flag ref = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("git_diff", map[string]any{"path": "../outside"}); !isErr || !strings.Contains(text, errOutside) {
+		t.Errorf("escape diff path = %q (err=%v)", text, isErr)
+	}
+
+	// git_log restricted to a.txt only shows commits touching a.txt.
+	text, isErr = c.call("git_log", map[string]any{"path": "a.txt"})
+	if isErr || !strings.Contains(text, "add a and b") || strings.Contains(text, "first") {
+		t.Errorf("git_log path=a.txt = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("git_log", map[string]any{"path": "../outside"}); !isErr || !strings.Contains(text, errOutside) {
+		t.Errorf("escape log path = %q (err=%v)", text, isErr)
+	}
+}
+
+func TestGitBranchLifecycleAndSafety(t *testing.T) {
+	dir := gitRepo(t)
+	c := start(t, dir, allGroups)
+
+	// Default action lists branches.
+	text, isErr := c.call("git_branch", nil)
+	if isErr || !strings.Contains(text, "* main") {
+		t.Fatalf("list: %q (err=%v)", text, isErr)
+	}
+
+	// Create a branch from current HEAD.
+	text, isErr = c.call("git_branch", map[string]any{"action": "create", "name": "feat"})
+	if isErr || strings.HasPrefix(text, "exit code") {
+		t.Fatalf("create feat: %q (err=%v)", text, isErr)
+	}
+
+	// Make a commit on feat so it is unmerged relative to main.
+	writeFiles(t, dir, map[string]string{"feat.txt": "work\n"})
+	if text, isErr := c.call("git_commit", map[string]any{"message": "feat commit", "paths": []string{"feat.txt"}}); isErr || strings.HasPrefix(text, "exit code") {
+		t.Fatalf("commit on feat: %q (err=%v)", text, isErr)
+	}
+
+	// Create another branch explicitly from main (so it is merged into main).
+	text, isErr = c.call("git_branch", map[string]any{"action": "create", "name": "from-main", "from": "main"})
+	if isErr || strings.HasPrefix(text, "exit code") {
+		t.Fatalf("create from-main: %q (err=%v)", text, isErr)
+	}
+
+	// Switch back to main.
+	text, isErr = c.call("git_branch", map[string]any{"action": "switch", "name": "main"})
+	if isErr || strings.HasPrefix(text, "exit code") {
+		t.Fatalf("switch main: %q (err=%v)", text, isErr)
+	}
+
+	// List shows all three branches with * main.
+	text, isErr = c.call("git_branch", map[string]any{"action": "list"})
+	if isErr || !strings.Contains(text, "* main") || !strings.Contains(text, "feat") || !strings.Contains(text, "from-main") {
+		t.Errorf("list all: %q (err=%v)", text, isErr)
+	}
+
+	// Delete merged branch succeeds.
+	text, isErr = c.call("git_branch", map[string]any{"action": "delete", "name": "from-main"})
+	if isErr || strings.HasPrefix(text, "exit code") {
+		t.Errorf("delete merged branch: %q (err=%v)", text, isErr)
+	}
+
+	// Delete unmerged branch fails safely (git branch -d) and keeps the branch.
+	text, isErr = c.call("git_branch", map[string]any{"action": "delete", "name": "feat"})
+	if isErr || !strings.HasPrefix(text, "exit code 1") {
+		t.Errorf("delete unmerged branch should exit 1: %q (err=%v)", text, isErr)
+	}
+	if branches := gitOut(t, dir, "branch", "--list", "feat"); !strings.Contains(branches, "feat") {
+		t.Errorf("unmerged branch feat was deleted: %q", branches)
+	}
+
+	// Flag-like arguments and invalid actions are rejected.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"flag name", map[string]any{"action": "delete", "name": "-D"}, "invalid branch name"},
+		{"flag from", map[string]any{"action": "create", "name": "ok", "from": "--orphan"}, "invalid git ref"},
+		{"invalid action", map[string]any{"action": "rebase", "name": "main"}, "invalid action"},
+		{"missing name", map[string]any{"action": "switch"}, "missing argument: name"},
+	} {
+		text, isErr := c.call("git_branch", tc.args)
+		if !isErr || !strings.Contains(text, tc.want) {
+			t.Errorf("%s: got %q (err=%v), want %q", tc.name, text, isErr, tc.want)
+		}
+	}
+}
+
 func TestGitCommitRefusals(t *testing.T) {
 	dir := gitRepo(t)
 	writeFiles(t, dir, map[string]string{".mcp/config.json": "{}", "a.json": "{}", "b.txt": "b"})
@@ -223,9 +351,137 @@ func TestGoTools(t *testing.T) {
 	}
 }
 
+func TestGoTestPathAndFilter(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not installed")
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"go.mod": "module example.com/y\n\ngo 1.21\n",
+		"pkg/a/a_test.go": `package a
+
+import "testing"
+
+func TestPass(t *testing.T) {}
+func TestSpecific(t *testing.T) {}
+`,
+		"pkg/b/b_test.go": `package b
+
+import "testing"
+
+func TestFail(t *testing.T) { t.Fatal("boom") }
+`,
+	})
+	t.Setenv("GOFLAGS", "-mod=mod")
+	t.Setenv("GOTOOLCHAIN", "local")
+	c := start(t, dir, allGroups)
+
+	if text, isErr := c.call("go_test", map[string]any{"path": "pkg/a"}); isErr || strings.HasPrefix(text, "exit code") {
+		t.Errorf("go_test pkg/a = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("go_test", map[string]any{"path": "pkg/a", "filter": "TestSpecific"}); isErr || strings.HasPrefix(text, "exit code") {
+		t.Errorf("go_test filter = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("go_test", map[string]any{"path": "pkg/b"}); isErr || !strings.HasPrefix(text, "exit code 1") {
+		t.Errorf("go_test pkg/b = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("go_test", map[string]any{"path": "pkg/a/a_test.go"}); !isErr || !strings.Contains(text, "pass a package directory") {
+		t.Errorf("go_test file = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("go_test", map[string]any{"path": "../escape"}); !isErr || !strings.Contains(text, errOutside) {
+		t.Errorf("go_test escape = %q (err=%v)", text, isErr)
+	}
+}
+
+func TestPytestToolAndVenvResolution(t *testing.T) {
+	relPy := filepath.Join(".venv", "bin", "python")
+	if runtime.GOOS == "windows" {
+		relPy = filepath.Join(".venv", "Scripts", "python.exe")
+	}
+
+	// 1. Real .venv inside the repo is chosen over global PATH.
+	dir := t.TempDir()
+	exePath := filepath.Join(dir, relPy)
+	if err := os.MkdirAll(filepath.Dir(exePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exePath, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(dir, "x", "v", []string{"python"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	cmd := resolvePytest(s)
+	if len(cmd) != 3 || cmd[0] != exePath || cmd[1] != "-m" || cmd[2] != "pytest" {
+		t.Errorf("resolvePytest(.venv) = %v, want [%s -m pytest]", cmd, exePath)
+	}
+
+	// 2. A .venv that is a symlink to an outside directory must be ignored.
+	outside := t.TempDir()
+	outExe := filepath.Join(outside, filepath.Base(filepath.Dir(relPy)), filepath.Base(relPy))
+	if err := os.MkdirAll(filepath.Dir(outExe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outExe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dirLink := t.TempDir()
+	if os.Symlink(outside, filepath.Join(dirLink, ".venv")) == nil {
+		s2, err := New(dirLink, "x", "v", []string{"python"}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s2.Close()
+		cmd2 := resolvePytest(s2)
+		if len(cmd2) > 0 && strings.Contains(cmd2[0], ".venv") {
+			t.Errorf("resolvePytest followed symlinked .venv: %v", cmd2)
+		}
+	}
+
+	// 3. Path validation rejects escapes and missing paths.
+	c := start(t, dir, []string{"python"})
+	if text, isErr := c.call("pytest", map[string]any{"path": "../escape.py"}); !isErr || !strings.Contains(text, errOutside) {
+		t.Errorf("pytest escape = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := c.call("pytest", map[string]any{"path": "missing_test.py"}); !isErr || !strings.Contains(text, "path not found") {
+		t.Errorf("pytest missing = %q (err=%v)", text, isErr)
+	}
+
+	// 4. Live pytest run when Python + pytest is installed in the test environment.
+	t.Run("live", func(t *testing.T) {
+		py := "python3"
+		if runtime.GOOS == "windows" {
+			py = "python"
+		}
+		if _, err := exec.LookPath(py); err != nil {
+			t.Skip("python not installed")
+		}
+		if err := exec.Command(py, "-m", "pytest", "--version").Run(); err != nil {
+			t.Skip("pytest not installed")
+		}
+		pyDir := t.TempDir()
+		writeFiles(t, pyDir, map[string]string{
+			"test_sample.py": "def test_ok():\n    assert 1 + 1 == 2\n\ndef test_other():\n    assert False\n",
+		})
+		pc := start(t, pyDir, []string{"python"})
+		text, isErr := pc.call("pytest", map[string]any{"path": "test_sample.py", "filter": "test_ok"})
+		if isErr || strings.HasPrefix(text, "exit code") || !strings.Contains(text, "1 passed") {
+			t.Errorf("live pytest = %q (err=%v)", text, isErr)
+		}
+	})
+}
+
 func TestCompleteGroups(t *testing.T) {
 	read := GroupTools("read")
-	all := append(append(append([]string{}, read...), GroupTools("write")...), GroupTools("git")...)
+	write := GroupTools("write")
+	gitAll := GroupTools("git")
+	gitV02 := []string{"git_status", "git_diff", "git_log", "git_commit"} // v0.2 without git_branch
+	gitReadOnly := []string{"git_status", "git_diff", "git_log"}
+	all := append(append(append([]string{}, read...), write...), gitAll...)
+	allV02 := append(append(append([]string{}, read...), write...), gitV02...)
+	withGitRead := append(append(append([]string{}, read...), write...), append(gitReadOnly, "my_tool")...)
 	for _, tc := range []struct {
 		names  []string
 		groups string
@@ -233,14 +489,148 @@ func TestCompleteGroups(t *testing.T) {
 	}{
 		{read, "read", ""},
 		{all, "read,write,git", ""},
-		{append(all[:len(all)-1:len(all)-1], "my_tool"), "read,write", "git_status,git_diff,git_log,my_tool"},
+		{allV02, "read,write,git", ""},
+		{withGitRead, "read,git_read,write", "my_tool"},
+		{[]string{"read_file", "list_directory"}, "", "read_file,list_directory"},
 		{[]string{"read_file"}, "", "read_file"},
 	} {
 		g, rest := CompleteGroups(tc.names)
 		if strings.Join(g, ",") != tc.groups || strings.Join(rest, ",") != tc.rest {
-			t.Errorf("%v: groups %v rest %v", tc.names, g, rest)
+			t.Errorf("%v: groups %v rest %v (want %q, %q)", tc.names, g, rest, tc.groups, tc.rest)
 		}
 	}
+}
+
+func TestCompleteGroupsTreatsCustomPytestAsRest(t *testing.T) {
+	g, rest := CompleteGroups([]string{"read_file", "list_directory", "search_content", "pytest"})
+	if strings.Join(g, ",") != "read" || strings.Join(rest, ",") != "pytest" {
+		t.Errorf("CompleteGroups(read+pytest) = groups %v rest %v, want [read] [pytest]", g, rest)
+	}
+	g2, rest2 := CompleteGroups([]string{"read_file", "list_directory", "search_content", "git_branch"})
+	if strings.Join(g2, ",") != "read" || strings.Join(rest2, ",") != "git_branch" {
+		t.Errorf("CompleteGroups(read+git_branch) = groups %v rest %v, want [read] [git_branch]", g2, rest2)
+	}
+	if !IsLegacyTool("read_file") || !IsLegacyTool("git_commit") || !IsLegacyTool("go_test") {
+		t.Error("expected legacy tools to return true from IsLegacyTool")
+	}
+	if IsLegacyTool("pytest") || IsLegacyTool("git_branch") || IsLegacyTool("custom_tool") {
+		t.Error("expected non-legacy tools to return false from IsLegacyTool")
+	}
+}
+
+func TestGitSubdirIsolationAndBranchSafety(t *testing.T) {
+	dir := gitRepo(t)
+	writeFiles(t, dir, map[string]string{
+		"outside.txt":    "out1\n",
+		"sub/inside.txt": "in1\n",
+	})
+	gitOut(t, dir, "add", "outside.txt", "sub/inside.txt")
+	gitOut(t, dir, "commit", "-q", "-m", "add outside and inside")
+
+	writeFiles(t, dir, map[string]string{
+		"outside.txt":    "out2\n",
+		"sub/inside.txt": "in2\n",
+	})
+
+	subDir := filepath.Join(dir, "sub")
+	cSub := start(t, subDir, allGroups)
+
+	// git_status on sub/ only shows inside.txt, never outside.txt.
+	if text, isErr := cSub.call("git_status", nil); isErr || !strings.Contains(text, "inside.txt") || strings.Contains(text, "outside.txt") {
+		t.Errorf("subdir git_status = %q (err=%v)", text, isErr)
+	}
+
+	// git_diff on sub/ (both working tree and with ref="HEAD~1") only shows inside.txt.
+	if text, isErr := cSub.call("git_diff", nil); isErr || !strings.Contains(text, "+in2") || strings.Contains(text, "outside.txt") || strings.Contains(text, "+out2") {
+		t.Errorf("subdir git_diff = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := cSub.call("git_diff", map[string]any{"ref": "HEAD~1"}); isErr || !strings.Contains(text, "+in2") || strings.Contains(text, "outside.txt") || strings.Contains(text, "+out2") {
+		t.Errorf("subdir git_diff ref=HEAD~1 = %q (err=%v)", text, isErr)
+	}
+
+	// git_log on sub/ only shows commits touching sub/ (not "first" which only touched README.md).
+	if text, isErr := cSub.call("git_log", nil); isErr || !strings.Contains(text, "add outside and inside") || strings.Contains(text, "first") {
+		t.Errorf("subdir git_log = %q (err=%v)", text, isErr)
+	}
+
+	// git_branch mutating actions on sub/ are rejected because sub/ is not the git root.
+	for _, args := range []map[string]any{
+		{"action": "switch", "name": "main"},
+		{"action": "create", "name": "sub-branch"},
+		{"action": "delete", "name": "main"},
+	} {
+		if text, isErr := cSub.call("git_branch", args); !isErr || !strings.Contains(text, "git repository root") {
+			t.Errorf("subdir git_branch %v = %q (err=%v), want root error", args, text, isErr)
+		}
+	}
+
+	// On repo root: branch tracking .mcp/config.json cannot be switched to.
+	gitOut(t, dir, "checkout", "--", "outside.txt", "sub/inside.txt")
+	gitOut(t, dir, "checkout", "-q", "-b", "with-mcp")
+	writeFiles(t, dir, map[string]string{".mcp/config.json": `{"groups":["read"]}`})
+	gitOut(t, dir, "add", ".mcp/config.json")
+	gitOut(t, dir, "commit", "-q", "-m", "track mcp config")
+	gitOut(t, dir, "checkout", "-q", "main")
+
+	cRoot := start(t, dir, allGroups)
+	if text, isErr := cRoot.call("git_branch", map[string]any{"action": "switch", "name": "with-mcp"}); !isErr || !strings.Contains(text, ".mcp/config.json") {
+		t.Errorf("switch to branch tracking .mcp = %q (err=%v), want refusal naming .mcp/config.json", text, isErr)
+	}
+	if text, isErr := cRoot.call("git_branch", map[string]any{"action": "create", "name": "from-mcp", "from": "with-mcp"}); !isErr || !strings.Contains(text, ".mcp/config.json") {
+		t.Errorf("create from branch tracking .mcp = %q (err=%v), want refusal naming .mcp/config.json", text, isErr)
+	}
+}
+
+func TestGitStatusDoesNotTouchIndexInReadMode(t *testing.T) {
+	dir := gitRepo(t)
+	c := start(t, dir, []string{"read", "git_read"})
+	if text, isErr := c.call("git_status", nil); isErr || text != "## main" {
+		t.Errorf("git_status in read mode = %q (err=%v)", text, isErr)
+	}
+}
+
+func TestPytestNodeIDAndDashPrefix(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"test_sample.py": "def test_ok():\n    assert True\n\ndef test_fail():\n    assert False\n",
+		"-dash_test.py":  "def test_dash():\n    assert True\n",
+	})
+	c := start(t, dir, []string{"python"})
+
+	// Invalid node IDs and escaping paths are rejected before running pytest.
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"test_sample.py::", "invalid pytest node ID"},
+		{"test_sample.py::-k", "invalid pytest node ID"},
+		{"../escape.py::test_ok", errOutside},
+		{"missing.py::test_ok", "path not found"},
+	} {
+		if text, isErr := c.call("pytest", map[string]any{"path": tc.path}); !isErr || !strings.Contains(text, tc.want) {
+			t.Errorf("pytest(%q) = %q (err=%v), want %q", tc.path, text, isErr, tc.want)
+		}
+	}
+
+	// Live pytest run verifies node-ID and leading-dash filename handling.
+	t.Run("live", func(t *testing.T) {
+		py := "python3"
+		if runtime.GOOS == "windows" {
+			py = "python"
+		}
+		if _, err := exec.LookPath(py); err != nil {
+			t.Skip("python not installed")
+		}
+		if err := exec.Command(py, "-m", "pytest", "--version").Run(); err != nil {
+			t.Skip("pytest not installed")
+		}
+		if text, isErr := c.call("pytest", map[string]any{"path": "test_sample.py::test_ok"}); isErr || strings.HasPrefix(text, "exit code") || !strings.Contains(text, "1 passed") {
+			t.Errorf("pytest node ID = %q (err=%v)", text, isErr)
+		}
+		if text, isErr := c.call("pytest", map[string]any{"path": "-dash_test.py"}); isErr || strings.HasPrefix(text, "exit code") || !strings.Contains(text, "1 passed") {
+			t.Errorf("pytest dash-prefixed file = %q (err=%v)", text, isErr)
+		}
+	})
 }
 
 func TestDescriptionsMatchPython(t *testing.T) {
@@ -255,8 +645,10 @@ func TestDescriptionsMatchPython(t *testing.T) {
 		"git_diff":       "Show unstaged changes, or staged changes if staged=True.",
 		"git_log":        "Show the most recent commits.",
 		"git_commit":     "Stage the given paths and commit them with message. Does not push.",
+		"git_branch":     "List, switch, create, or delete local git branches. Does not push or force-delete unmerged branches.",
 		"go_build":       "Run 'go build ./...' in the repo.",
 		"go_test":        "Run 'go test ./...' in the repo.",
+		"pytest":         "Run pytest in the repo (uses project .venv/venv automatically if present).",
 	}
 	for _, tool := range allTools {
 		if want[tool.Name] != tool.Description {

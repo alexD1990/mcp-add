@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -239,7 +240,7 @@ func TestEditFile(t *testing.T) {
 	if text, isErr := edit("a.txt", "one", "1"); isErr || text != "Edited a.txt" {
 		t.Errorf("once: %q", text)
 	}
-	if text, isErr := edit("a.txt", "two", "2"); !isErr || text != "Error: old_text found 2 times (must be exactly 1)" {
+	if text, isErr := edit("a.txt", "two", "2"); !isErr || text != "Error: old_text found 2 times (at lines 1, 1; must be exactly 1)" {
 		t.Errorf("twice: %q", text)
 	}
 	if text, isErr := edit("a.txt", "nine", "9"); !isErr || text != "Error: old_text found 0 times (must be exactly 1)" {
@@ -278,7 +279,7 @@ func TestEditFile(t *testing.T) {
 	if text, isErr := edit("missing.txt", "a", "b"); !isErr || text != "Error: not a file: missing.txt" {
 		t.Errorf("missing: %q", text)
 	}
-	if text, isErr := edit("a.txt", "", "x"); !isErr || !strings.HasPrefix(text, "Error: old_text found") {
+	if text, isErr := edit("a.txt", "", "x"); !isErr || text != "Error: old_text must not be empty" {
 		t.Errorf("empty old_text: %q", text)
 	}
 }
@@ -434,14 +435,14 @@ func TestFileSizeLimitsAndSearchBounds(t *testing.T) {
 		t.Errorf("search with bounds = %q, %v", text, isErr)
 	}
 
-	// Huge match count stops early and truncates cleanly at maxOutput.
+	// Huge match count stops early at maxSearchHits and reports remaining matches.
 	manyDir := t.TempDir()
 	writeFiles(t, manyDir, map[string]string{
-		"many.txt": strings.Repeat("match-" + strings.Repeat("x", 60) + "\n", 1500),
+		"many.txt": strings.Repeat("match-"+strings.Repeat("x", 60)+"\n", 1500),
 	})
 	c2 := start(t, manyDir, []string{"read"})
-	if text, isErr := c2.call("search_content", map[string]any{"path": ".", "query": "match-"}); isErr || !strings.HasSuffix(text, "\n... (truncated)") {
-		t.Errorf("expected truncated search output, got len=%d err=%v", len(text), isErr)
+	if text, isErr := c2.call("search_content", map[string]any{"path": ".", "query": "match-"}); isErr || !strings.HasSuffix(text, "\n... (500+ more matches; narrow path, glob or query)") {
+		t.Errorf("expected capped search output, got len=%d err=%v tail=%q", len(text), isErr, text[max(0, len(text)-80):])
 	}
 }
 
@@ -479,5 +480,264 @@ func TestConcurrentEditsSameFile(t *testing.T) {
 		if !strings.Contains(got, "done-"+tag) || strings.Contains(got, "slot-"+tag) {
 			t.Fatalf("lost concurrent edit for %s:\n%s", tag, got)
 		}
+	}
+}
+
+func TestListDirectoryDepthAndGlob(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"README.md":                  "hi",
+		"cmd/mcp/main.go":            "package main",
+		"internal/app/app.go":        "package app",
+		"internal/app/deep/extra.go": "package deep",
+		"node_modules/pkg/index.js":  "js",
+		".git/config":                "[core]",
+	})
+	hasSymlink := os.Symlink("cmd", filepath.Join(dir, "cmd-link")) == nil
+
+	c := start(t, dir, []string{"read"})
+
+	// depth=2 shows direct children and their children, but does not descend into skipDirs or symlinked dirs.
+	text, isErr := c.call("list_directory", map[string]any{"path": ".", "depth": 2})
+	if isErr {
+		t.Fatalf("depth=2 error: %s", text)
+	}
+	for _, want := range []string{".git/", "README.md", "cmd/", "cmd/mcp/", "internal/", "internal/app/", "node_modules/"} {
+		if !strings.Contains("\n"+text+"\n", "\n"+want+"\n") {
+			t.Errorf("depth=2 missing %q in:\n%s", want, text)
+		}
+	}
+	for _, forbid := range []string{"node_modules/pkg", ".git/config", "cmd/mcp/main.go", "internal/app/app.go"} {
+		if strings.Contains(text, forbid) {
+			t.Errorf("depth=2 should not contain %q:\n%s", forbid, text)
+		}
+	}
+	if hasSymlink {
+		if !strings.Contains("\n"+text+"\n", "\ncmd-link/\n") {
+			t.Errorf("depth=2 should list symlinked dir cmd-link/:\n%s", text)
+		}
+		if strings.Contains(text, "cmd-link/mcp") {
+			t.Errorf("depth=2 must not descend into symlinked dir:\n%s", text)
+		}
+	}
+
+	// depth=3 reaches cmd/mcp/main.go and internal/app/app.go, still skips skipDirs.
+	text, isErr = c.call("list_directory", map[string]any{"path": ".", "depth": 3})
+	if isErr {
+		t.Fatalf("depth=3 error: %s", text)
+	}
+	if !strings.Contains(text, "cmd/mcp/main.go") || !strings.Contains(text, "internal/app/app.go") {
+		t.Errorf("depth=3 missing expected files:\n%s", text)
+	}
+	if strings.Contains(text, "extra.go") || strings.Contains(text, "index.js") {
+		t.Errorf("depth=3 went too deep or into skipDirs:\n%s", text)
+	}
+
+	// glob="*.go" with depth=4 finds only .go files.
+	text, isErr = c.call("list_directory", map[string]any{"path": ".", "depth": 4, "glob": "*.go"})
+	wantGo := "cmd/mcp/main.go\ninternal/app/app.go\ninternal/app/deep/extra.go"
+	if isErr || text != wantGo {
+		t.Errorf("glob=*.go = %q (err=%v), want %q", text, isErr, wantGo)
+	}
+
+	// Invalid glob pattern returns an error.
+	if text, isErr := c.call("list_directory", map[string]any{"path": ".", "glob": "["}); !isErr || !strings.Contains(text, "invalid glob pattern") {
+		t.Errorf("invalid glob = %q, %v", text, isErr)
+	}
+
+	// Cap at maxListEntries.
+	cCap := start(t, dir, []string{"read"}, func(s *Server) { s.maxListEntries = 3 })
+	text, isErr = cCap.call("list_directory", map[string]any{"path": ".", "depth": 3})
+	if isErr || !strings.HasSuffix(text, "\n... (showing 3 entries; narrow path, depth or glob)") {
+		t.Errorf("capped list = %q, %v", text, isErr)
+	}
+}
+
+func TestReadFileLineRangesAndCap(t *testing.T) {
+	dir := t.TempDir()
+	var lines []string
+	for i := 1; i <= 10; i++ {
+		lines = append(lines, fmt.Sprintf("line %d", i))
+	}
+	writeFiles(t, dir, map[string]string{
+		"ten.txt":   strings.Join(lines, "\n") + "\n",
+		"small.txt": "alpha\r\nbeta\r\n",
+		"empty.txt": "",
+	})
+	c := start(t, dir, []string{"read"}, func(s *Server) { s.maxReadLines = 5 })
+
+	// Small file without line range is returned byte-exact without footer.
+	if text, isErr := c.call("read_file", map[string]any{"path": "small.txt"}); isErr || text != "alpha\r\nbeta\r\n" {
+		t.Errorf("small file = %q, %v", text, isErr)
+	}
+
+	// File exceeding maxReadLines is capped at 5 lines with a clear footer.
+	wantCap := "line 1\nline 2\nline 3\nline 4\nline 5\n... [mcp: truncated, showing lines 1-5 of 10; pass start_line and end_line to read more — use edit_file rather than write_file on partial reads]"
+	if text, isErr := c.call("read_file", map[string]any{"path": "ten.txt"}); isErr || text != wantCap {
+		t.Errorf("capped read =\n%q\nwant\n%q", text, wantCap)
+	}
+
+	// Explicit start_line and end_line slice cleanly.
+	wantSlice := "line 3\nline 4\nline 5\n... [mcp: truncated, showing lines 3-5 of 10; pass start_line and end_line to read more — use edit_file rather than write_file on partial reads]"
+	if text, isErr := c.call("read_file", map[string]any{"path": "ten.txt", "start_line": 3, "end_line": 5}); isErr || text != wantSlice {
+		t.Errorf("slice 3-5 =\n%q\nwant\n%q", text, wantSlice)
+	}
+
+	// Reading from start_line=6 without end_line reads remaining lines up to maxReadLines.
+	wantRest := "line 6\nline 7\nline 8\nline 9\nline 10\n... [mcp: truncated, showing lines 6-10 of 10; pass start_line and end_line to read more — use edit_file rather than write_file on partial reads]"
+	if text, isErr := c.call("read_file", map[string]any{"path": "ten.txt", "start_line": 6}); isErr || text != wantRest {
+		t.Errorf("slice 6.. =\n%q\nwant\n%q", text, wantRest)
+	}
+
+	// Invalid ranges return clear errors.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{"start 0", map[string]any{"path": "ten.txt", "start_line": 0}, "start_line must be >= 1"},
+		{"end 0", map[string]any{"path": "ten.txt", "end_line": 0}, "end_line must be >= 1"},
+		{"end < start", map[string]any{"path": "ten.txt", "start_line": 5, "end_line": 3}, "end_line must be >= start_line"},
+		{"start > total", map[string]any{"path": "ten.txt", "start_line": 11}, "exceeds file length (10 lines)"},
+		{"empty start > 1", map[string]any{"path": "empty.txt", "start_line": 2}, "exceeds file length (0 lines)"},
+	} {
+		text, isErr := c.call("read_file", tc.args)
+		if !isErr || !strings.Contains(text, tc.want) {
+			t.Errorf("%s: got %q (err=%v), want substring %q", tc.name, text, isErr, tc.want)
+		}
+	}
+}
+
+func TestSearchContentGlobLongLinesAndCap(t *testing.T) {
+	dir := t.TempDir()
+	longLine := strings.Repeat("a", 2500) + "NEEDLE" + strings.Repeat("b", 2500)
+	mediumLine := strings.Repeat("a", 150) + "MEDIUM_TARGET" + strings.Repeat("b", 150)
+	writeFiles(t, dir, map[string]string{
+		"a.go":      "package a\n// match 1\n// match 2\n",
+		"b.go":      "package b\n// match 3\n// match 4\n// match 5\n",
+		"notes.txt": "match in txt\n",
+		"min.js":    longLine + "\n",
+		"med.js":    mediumLine + "\n",
+	})
+	c := start(t, dir, []string{"read"}, func(s *Server) { s.maxSearchHits = 3 })
+
+	// glob="*.go" excludes notes.txt, and hits are capped at 3 with +2 remaining.
+	text, isErr := c.call("search_content", map[string]any{"path": ".", "query": "match", "glob": "*.go"})
+	if isErr {
+		t.Fatalf("search glob error: %s", text)
+	}
+	if strings.Contains(text, "notes.txt") {
+		t.Errorf("glob=*.go matched notes.txt:\n%s", text)
+	}
+	if !strings.HasSuffix(text, "\n... (+2 more matches; narrow path, glob or query)") {
+		t.Errorf("expected +2 more matches footer, got:\n%s", text)
+	}
+
+	// Long line is clipped around the match so the match stays visible and line stays compact.
+	text, isErr = c.call("search_content", map[string]any{"path": ".", "query": "NEEDLE"})
+	if isErr {
+		t.Fatalf("long line search error: %s", text)
+	}
+	if !strings.Contains(text, "NEEDLE") || !strings.Contains(text, "...") {
+		t.Errorf("clipped line missing NEEDLE or ellipsis: %q", text)
+	}
+	if len(text) > maxSearchLineRunes+40 {
+		t.Errorf("clipped line too long (%d bytes): %q", len(text), text)
+	}
+
+	// Medium-length line (between maxSearchLineRunes and window margin) clips cleanly without panicking.
+	text, isErr = c.call("search_content", map[string]any{"path": ".", "query": "MEDIUM_TARGET"})
+	if isErr {
+		t.Fatalf("medium line search error: %s", text)
+	}
+	if !strings.Contains(text, "MEDIUM_TARGET") || !strings.Contains(text, "...") {
+		t.Errorf("clipped medium line missing MEDIUM_TARGET or ellipsis: %q", text)
+	}
+
+	// Empty query and invalid glob return errors.
+	if text, isErr := c.call("search_content", map[string]any{"path": ".", "query": ""}); !isErr || !strings.Contains(text, "query must not be empty") {
+		t.Errorf("empty query = %q, %v", text, isErr)
+	}
+	if text, isErr := c.call("search_content", map[string]any{"path": ".", "query": "match", "glob": "["}); !isErr || !strings.Contains(text, "invalid glob pattern") {
+		t.Errorf("invalid glob = %q, %v", text, isErr)
+	}
+}
+
+func TestEditFileBatchAtomicityAndLineHints(t *testing.T) {
+	dir := t.TempDir()
+	orig := "line1 alpha\nline2 dup\nline3 beta\nline4 gamma\nline5 dup\nline6 delta\n"
+	writeFiles(t, dir, map[string]string{"a.txt": orig})
+	c := start(t, dir, allGroups)
+
+	// Duplicate old_text reports exact 1-based line numbers.
+	text, isErr := c.call("edit_file", map[string]any{
+		"path":     "a.txt",
+		"old_text": "dup",
+		"new_text": "DUP",
+	})
+	if !isErr || text != "Error: old_text found 2 times (at lines 2, 5; must be exactly 1)" {
+		t.Errorf("dup line hints = %q, %v", text, isErr)
+	}
+
+	// Atomicity: if edit #2 fails, edit #1 must NOT be written to disk.
+	text, isErr = c.call("edit_file", map[string]any{
+		"path": "a.txt",
+		"edits": []map[string]any{
+			{"old_text": "alpha", "new_text": "ALPHA"},
+			{"old_text": "does-not-exist", "new_text": "X"},
+			{"old_text": "gamma", "new_text": "GAMMA"},
+		},
+	})
+	if !isErr || text != "Error: edit 2: old_text found 0 times (must be exactly 1)" {
+		t.Errorf("atomic failure = %q, %v", text, isErr)
+	}
+	if got := readBack(t, dir, "a.txt"); got != orig {
+		t.Fatalf("file was modified despite failed batch edit:\n%s", got)
+	}
+
+	// Passing both old_text/new_text and edits is rejected.
+	if text, isErr := c.call("edit_file", map[string]any{
+		"path":     "a.txt",
+		"old_text": "alpha",
+		"new_text": "ALPHA",
+		"edits":    []map[string]any{{"old_text": "beta", "new_text": "BETA"}},
+	}); !isErr || !strings.Contains(text, "not both") {
+		t.Errorf("both modes = %q, %v", text, isErr)
+	}
+
+	// 3 edits in one call succeed atomically (including deletion with empty new_text).
+	text, isErr = c.call("edit_file", map[string]any{
+		"path": "a.txt",
+		"edits": []map[string]any{
+			{"old_text": "alpha", "new_text": "ALPHA"},
+			{"old_text": "line3 beta\n", "new_text": ""},
+			{"old_text": "gamma", "new_text": "GAMMA"},
+		},
+	})
+	if isErr || text != "Applied 3 edits to a.txt" {
+		t.Fatalf("batch edit = %q, %v", text, isErr)
+	}
+	want := "line1 ALPHA\nline2 dup\nline4 GAMMA\nline5 dup\nline6 delta\n"
+	if got := readBack(t, dir, "a.txt"); got != want {
+		t.Errorf("after batch edit =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestReadFileCharCapReportsActualEndLine(t *testing.T) {
+	dir := t.TempDir()
+	// 20 lines of 5,000 chars each (including '\n') = 100,000 chars total.
+	line := strings.Repeat("a", 4999) + "\n"
+	writeFiles(t, dir, map[string]string{
+		"wide.txt": strings.Repeat(line, 20),
+	})
+	c := start(t, dir, []string{"read"})
+
+	text, isErr := c.call("read_file", map[string]any{"path": "wide.txt"})
+	if isErr {
+		t.Fatalf("read_file wide.txt error: %s", text)
+	}
+	wantFooter := "\n... [mcp: truncated, showing lines 1-10 of 20; pass start_line and end_line to read more — use edit_file rather than write_file on partial reads]"
+	if !strings.HasSuffix(text, wantFooter) {
+		t.Errorf("expected footer %q, got tail %q", wantFooter, text[max(0, len(text)-180):])
 	}
 }

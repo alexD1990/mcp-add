@@ -19,6 +19,15 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Check gofmt
+        if: runner.os != 'Windows'
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then
+            echo "Unformatted Go files:"
+            echo "$out"
+            exit 1
+          fi
       - run: go vet ./...
       - if: runner.os != 'Windows'
         run: go test -race ./...
