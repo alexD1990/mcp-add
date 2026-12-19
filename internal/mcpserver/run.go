@@ -93,23 +93,42 @@ func lookPath(name string) string {
 	return name
 }
 
+// acquireRun reserves a command execution slot and creates a timeout context.
+// Callers that hold fsMu or gitMu must call acquireRun before acquiring those
+// locks so queued commands cannot block file tools.
+func (s *Server) acquireRun(ctx context.Context, timeout time.Duration, cmdDesc string) (context.Context, context.CancelFunc, func(), Result) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	release := func() {}
+	if s.runSem != nil {
+		select {
+		case s.runSem <- struct{}{}:
+			release = func() { <-s.runSem }
+		case <-ctx.Done():
+			cancel()
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, nil, nil, errorf("Error: timed out after %ds waiting for a free command slot: %s", int(timeout.Seconds()), cmdDesc)
+			}
+			return nil, nil, nil, errorf("Error: cancelled")
+		}
+	}
+	return ctx, cancel, release, Result{}
+}
+
 // run runs args in the folder, the way the Python server's _run did: stdout
 // then stderr, trimmed, "exit code N" first when it failed, "ok" when it
 // printed nothing.
 func (s *Server) run(ctx context.Context, timeout time.Duration, env []string, args ...string) Result {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	if s.runSem != nil {
-		select {
-		case s.runSem <- struct{}{}:
-			defer func() { <-s.runSem }()
-		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return errorf("Error: command timed out after %ds: %s", int(timeout.Seconds()), strings.Join(args, " "))
-			}
-			return errorf("Error: cancelled")
-		}
+	ctx, cancel, release, errRes := s.acquireRun(ctx, timeout, strings.Join(args, " "))
+	if errRes.IsError {
+		return errRes
 	}
+	defer release()
+	defer cancel()
+	return s.runLocked(ctx, timeout, env, args...)
+}
+
+// runLocked executes args using an already-acquired command slot and context.
+func (s *Server) runLocked(ctx context.Context, timeout time.Duration, env []string, args ...string) Result {
 	cmd := exec.CommandContext(ctx, lookPath(args[0]), args[1:]...)
 	cmd.Dir = s.base
 	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), env...)
@@ -160,14 +179,27 @@ func (s *Server) run(ctx context.Context, timeout time.Duration, env []string, a
 
 const gitTimeout = 120 * time.Second
 
+func gitReadCmd(subcmd ...string) []string {
+	base := []string{"git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.external="}
+	return append(base, subcmd...)
+}
+
 func gitStatus(ctx context.Context, s *Server, args json.RawMessage) Result {
 	var a struct{}
 	if msg := decodeArgs(args, &a); msg != "" {
 		return errorf("%s", msg)
 	}
+	cmd := gitReadCmd("status", "-sb", "--", ".")
+	ctx, cancel, release, errRes := s.acquireRun(ctx, gitTimeout, strings.Join(cmd, " "))
+	if errRes.IsError {
+		return errRes
+	}
+	defer release()
+	defer cancel()
+
 	s.gitMu.Lock()
 	defer s.gitMu.Unlock()
-	return s.run(ctx, gitTimeout, nil, "git", "status", "-sb")
+	return s.runLocked(ctx, gitTimeout, nil, cmd...)
 }
 
 func validGitRefArg(s string) bool {
@@ -197,7 +229,7 @@ func gitDiff(ctx context.Context, s *Server, args json.RawMessage) Result {
 			return errorf("%s: %s", errOutside, a.Path)
 		}
 	}
-	cmd := []string{"git", "diff"}
+	cmd := gitReadCmd("diff", "--no-ext-diff", "--no-textconv", "--relative")
 	if a.Staged {
 		cmd = append(cmd, "--staged")
 	}
@@ -208,10 +240,19 @@ func gitDiff(ctx context.Context, s *Server, args json.RawMessage) Result {
 	if a.Path != "" && rel != "." {
 		cmd = append(cmd, "--", native(rel))
 		env = []string{"GIT_LITERAL_PATHSPECS=1"}
+	} else {
+		cmd = append(cmd, "--", ".")
 	}
+	ctx, cancel, release, errRes := s.acquireRun(ctx, gitTimeout, strings.Join(cmd, " "))
+	if errRes.IsError {
+		return errRes
+	}
+	defer release()
+	defer cancel()
+
 	s.gitMu.Lock()
 	defer s.gitMu.Unlock()
-	return s.run(ctx, gitTimeout, env, cmd...)
+	return s.runLocked(ctx, gitTimeout, env, cmd...)
 }
 
 func gitLog(ctx context.Context, s *Server, args json.RawMessage) Result {
@@ -234,15 +275,24 @@ func gitLog(ctx context.Context, s *Server, args json.RawMessage) Result {
 		}
 	}
 	n := max(1, min(a.Count, 100))
-	cmd := []string{"git", "log", "--oneline", fmt.Sprintf("-%d", n)}
+	cmd := gitReadCmd("log", "--oneline", fmt.Sprintf("-%d", n))
 	var env []string
 	if a.Path != "" && rel != "." {
 		cmd = append(cmd, "--", native(rel))
 		env = []string{"GIT_LITERAL_PATHSPECS=1"}
+	} else {
+		cmd = append(cmd, "--", ".")
 	}
+	ctx, cancel, release, errRes := s.acquireRun(ctx, gitTimeout, strings.Join(cmd, " "))
+	if errRes.IsError {
+		return errRes
+	}
+	defer release()
+	defer cancel()
+
 	s.gitMu.Lock()
 	defer s.gitMu.Unlock()
-	return s.run(ctx, gitTimeout, env, cmd...)
+	return s.runLocked(ctx, gitTimeout, env, cmd...)
 }
 
 func gitCommit(ctx context.Context, s *Server, args json.RawMessage) Result {
@@ -256,6 +306,13 @@ func gitCommit(ctx context.Context, s *Server, args json.RawMessage) Result {
 	if len(a.Paths) == 0 {
 		return errorf("Error: give at least one path to commit")
 	}
+	ctx, cancel, release, errRes := s.acquireRun(ctx, gitTimeout, "git commit")
+	if errRes.IsError {
+		return errRes
+	}
+	defer release()
+	defer cancel()
+
 	s.fsMu.RLock()
 	defer s.fsMu.RUnlock()
 	s.gitMu.Lock()
@@ -285,13 +342,70 @@ func gitCommit(ctx context.Context, s *Server, args json.RawMessage) Result {
 	// Literal pathspecs: "*.json" or ":(top)" are names, not patterns that
 	// could pick up .mcp/ or other files the check above never saw.
 	litEnv := []string{"GIT_LITERAL_PATHSPECS=1"}
-	added := s.run(ctx, gitTimeout, litEnv, append([]string{"git", "add", "--"}, rels...)...)
+	added := s.runLocked(ctx, gitTimeout, litEnv, append([]string{"git", "-c", "core.fsmonitor=false", "add", "--"}, rels...)...)
 	if added.IsError || strings.HasPrefix(added.Text, "exit code") {
 		return added
 	}
 	// --only commits exclusively rels, leaving any other files the user had
 	// already staged in the index untouched.
-	return s.run(ctx, gitTimeout, litEnv, append([]string{"git", "commit", "--only", "-m", a.Message, "--"}, rels...)...)
+	return s.runLocked(ctx, gitTimeout, litEnv, append([]string{"git", "-c", "core.fsmonitor=false", "commit", "--only", "-m", a.Message, "--"}, rels...)...)
+}
+
+// ensureGitTopLevel verifies that the server folder is the root of the git
+// repository. Must be called with runSem and gitMu held.
+func ensureGitTopLevel(ctx context.Context, s *Server) string {
+	res := s.runLocked(ctx, gitTimeout, nil, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel")
+	if res.IsError {
+		return res.Text
+	}
+	if strings.HasPrefix(res.Text, "exit code") {
+		return ""
+	}
+	top := filepath.FromSlash(strings.TrimSpace(res.Text))
+	fiTop, err1 := os.Stat(top)
+	fiBase, err2 := os.Stat(s.realBase)
+	if err1 != nil || err2 != nil || !os.SameFile(fiTop, fiBase) {
+		return "Error: git_branch requires the server folder to be the git repository root"
+	}
+	return ""
+}
+
+// checkBranchProtectedPaths refuses branch switches that would touch protected
+// paths (.mcp/, .git/) tracked in the current index or in targetRef.
+// Must be called with runSem and gitMu held.
+func checkBranchProtectedPaths(ctx context.Context, s *Server, targetRef string) string {
+	res := s.runLocked(ctx, gitTimeout, nil, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "ls-files")
+	if res.IsError {
+		return res.Text
+	}
+	if !strings.HasPrefix(res.Text, "exit code") && res.Text != "ok" {
+		for _, line := range strings.Split(res.Text, "\n") {
+			p := strings.TrimSpace(line)
+			if p == "" {
+				continue
+			}
+			if blockedParts(strings.Split(filepath.ToSlash(p), "/")) != "" {
+				return fmt.Sprintf("Error: refusing branch switch because tracked path %s is protected", p)
+			}
+		}
+	}
+
+	res = s.runLocked(ctx, gitTimeout, nil, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", targetRef)
+	if res.IsError {
+		return res.Text
+	}
+	if !strings.HasPrefix(res.Text, "exit code") && res.Text != "ok" {
+		for _, line := range strings.Split(res.Text, "\n") {
+			p := strings.TrimSpace(line)
+			if p == "" {
+				continue
+			}
+			if blockedParts(strings.Split(filepath.ToSlash(p), "/")) != "" {
+				return fmt.Sprintf("Error: refusing branch switch because target %s tracks protected path %s", targetRef, p)
+			}
+		}
+	}
+	return ""
 }
 
 func gitBranch(ctx context.Context, s *Server, args json.RawMessage) Result {
@@ -311,9 +425,17 @@ func gitBranch(ctx context.Context, s *Server, args json.RawMessage) Result {
 		if a.Name != "" || a.From != "" {
 			return errorf("Error: action 'list' does not accept name or from")
 		}
+		cmd := []string{"git", "--no-optional-locks", "-c", "core.fsmonitor=false", "branch", "--list", "--no-color"}
+		ctx, cancel, release, errRes := s.acquireRun(ctx, gitTimeout, strings.Join(cmd, " "))
+		if errRes.IsError {
+			return errRes
+		}
+		defer release()
+		defer cancel()
+
 		s.gitMu.Lock()
 		defer s.gitMu.Unlock()
-		return s.run(ctx, gitTimeout, nil, "git", "branch", "--list", "--no-color")
+		return s.runLocked(ctx, gitTimeout, nil, cmd...)
 	case "switch":
 		if a.Name == "" {
 			return errorf("Error: missing argument: name")
@@ -324,11 +446,24 @@ func gitBranch(ctx context.Context, s *Server, args json.RawMessage) Result {
 		if a.From != "" {
 			return errorf("Error: action 'switch' does not accept from")
 		}
+		ctx, cancel, release, errRes := s.acquireRun(ctx, gitTimeout, "git switch "+a.Name)
+		if errRes.IsError {
+			return errRes
+		}
+		defer release()
+		defer cancel()
+
 		s.fsMu.Lock()
 		defer s.fsMu.Unlock()
 		s.gitMu.Lock()
 		defer s.gitMu.Unlock()
-		return s.run(ctx, gitTimeout, nil, "git", "switch", a.Name)
+		if msg := ensureGitTopLevel(ctx, s); msg != "" {
+			return errorf("%s", msg)
+		}
+		if msg := checkBranchProtectedPaths(ctx, s, a.Name); msg != "" {
+			return errorf("%s", msg)
+		}
+		return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "switch", a.Name)
 	case "create":
 		if a.Name == "" {
 			return errorf("Error: missing argument: name")
@@ -339,14 +474,27 @@ func gitBranch(ctx context.Context, s *Server, args json.RawMessage) Result {
 		if a.From != "" && !validGitRefArg(a.From) {
 			return errorf("Error: invalid git ref: %s", a.From)
 		}
+		ctx, cancel, release, errRes := s.acquireRun(ctx, gitTimeout, "git switch -c "+a.Name)
+		if errRes.IsError {
+			return errRes
+		}
+		defer release()
+		defer cancel()
+
 		s.fsMu.Lock()
 		defer s.fsMu.Unlock()
 		s.gitMu.Lock()
 		defer s.gitMu.Unlock()
-		if a.From != "" {
-			return s.run(ctx, gitTimeout, nil, "git", "switch", "-c", a.Name, a.From)
+		if msg := ensureGitTopLevel(ctx, s); msg != "" {
+			return errorf("%s", msg)
 		}
-		return s.run(ctx, gitTimeout, nil, "git", "switch", "-c", a.Name)
+		if a.From != "" {
+			if msg := checkBranchProtectedPaths(ctx, s, a.From); msg != "" {
+				return errorf("%s", msg)
+			}
+			return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "switch", "-c", a.Name, a.From)
+		}
+		return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "switch", "-c", a.Name)
 	case "delete":
 		if a.Name == "" {
 			return errorf("Error: missing argument: name")
@@ -357,9 +505,19 @@ func gitBranch(ctx context.Context, s *Server, args json.RawMessage) Result {
 		if a.From != "" {
 			return errorf("Error: action 'delete' does not accept from")
 		}
+		ctx, cancel, release, errRes := s.acquireRun(ctx, gitTimeout, "git branch -d "+a.Name)
+		if errRes.IsError {
+			return errRes
+		}
+		defer release()
+		defer cancel()
+
 		s.gitMu.Lock()
 		defer s.gitMu.Unlock()
-		return s.run(ctx, gitTimeout, nil, "git", "branch", "-d", a.Name)
+		if msg := ensureGitTopLevel(ctx, s); msg != "" {
+			return errorf("%s", msg)
+		}
+		return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "branch", "-d", a.Name)
 	default:
 		return errorf("Error: invalid action %q (want list, switch, create or delete)", a.Action)
 	}
@@ -422,7 +580,7 @@ func goTest(ctx context.Context, s *Server, args json.RawMessage) Result {
 	}
 	cmd := []string{"go", "test"}
 	if a.Filter != "" {
-		cmd = append(cmd, "-run", a.Filter)
+		cmd = append(cmd, "-run="+a.Filter)
 	}
 	cmd = append(cmd, target)
 	return s.run(ctx, 600*time.Second, nil, cmd...)
@@ -482,10 +640,17 @@ func runPytest(ctx context.Context, s *Server, args json.RawMessage) Result {
 	}
 	cmd := append(resolvePytest(s), "-q", "--tb=short", "--no-header")
 	if a.Filter != "" {
-		cmd = append(cmd, "-k", a.Filter)
+		cmd = append(cmd, "-k="+a.Filter)
 	}
 	if trimmed := strings.TrimSpace(a.Path); trimmed != "" {
-		rel, ok := cleanRel(trimmed)
+		if strings.ContainsRune(trimmed, 0) {
+			return errorf("Error: invalid pytest path: %s", a.Path)
+		}
+		pathPart, nodeID, hasNode := strings.Cut(trimmed, "::")
+		if hasNode && (nodeID == "" || strings.HasPrefix(nodeID, "-")) {
+			return errorf("Error: invalid pytest node ID: %s", a.Path)
+		}
+		rel, ok := cleanRel(pathPart)
 		if !ok {
 			return errorf("%s: %s", errOutside, a.Path)
 		}
@@ -494,7 +659,14 @@ func runPytest(ctx context.Context, s *Server, args json.RawMessage) Result {
 		} else if err != nil {
 			return errorf("Error: path not found: %s", a.Path)
 		}
-		cmd = append(cmd, "--", native(rel))
+		target := "."
+		if rel != "." {
+			target = "." + string(filepath.Separator) + native(rel)
+		}
+		if hasNode {
+			target += "::" + nodeID
+		}
+		cmd = append(cmd, "--", target)
 	}
 	return s.run(ctx, 600*time.Second, nil, cmd...)
 }

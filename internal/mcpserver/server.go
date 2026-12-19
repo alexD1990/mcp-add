@@ -59,12 +59,12 @@ type activeCall struct {
 
 // Server serves one project folder.
 type Server struct {
-	name, version string
-	base          string // the folder, as given (absolute)
-	realBase      string // the folder with symlinks resolved
-	root          *os.Root
-	tools         []*Tool
-	log           io.Writer
+	name, version  string
+	base           string // the folder, as given (absolute)
+	realBase       string // the folder with symlinks resolved
+	root           *os.Root
+	tools          []*Tool
+	log            io.Writer
 	maxLine        int
 	maxFileBytes   int64
 	maxRunBytes    int
@@ -113,8 +113,8 @@ func New(dir, name, version string, groups []string, log io.Writer) (*Server, er
 		maxReadLines:   defaultMaxReadLines,
 		maxListEntries: defaultMaxListEntries,
 		maxSearchHits:  defaultMaxSearchHits,
-		runSem:       make(chan struct{}, maxConcurrentRuns),
-		calls:        map[string][]*activeCall{},
+		runSem:         make(chan struct{}, maxConcurrentRuns),
+		calls:          map[string][]*activeCall{},
 	}, nil
 }
 

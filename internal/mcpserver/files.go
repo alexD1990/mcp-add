@@ -299,16 +299,34 @@ func readFile(_ context.Context, s *Server, args json.RawMessage) Result {
 		end = totalLines
 	}
 
-	out := truncate(strings.Join(lines[start-1:end], ""))
-	if start > 1 || end < totalLines {
+	var b strings.Builder
+	runeCount := 0
+	actualEnd := start - 1
+	for i := start - 1; i < end; i++ {
+		ln := lines[i]
+		lnRunes := utf8.RuneCountInString(ln)
+		if i == start-1 && lnRunes > maxOutput {
+			b.WriteString(truncate(ln))
+			actualEnd = start
+			break
+		}
+		if runeCount+lnRunes > maxOutput {
+			break
+		}
+		b.WriteString(ln)
+		runeCount += lnRunes
+		actualEnd = i + 1
+	}
+	out := b.String()
+	if start > 1 || actualEnd < totalLines {
 		out = strings.TrimSuffix(out, "\n")
 		out = strings.TrimSuffix(out, "\r")
-		out += fmt.Sprintf("\n... (showing lines %d-%d of %d; pass start_line and end_line to read more)", start, end, totalLines)
+		out += fmt.Sprintf("\n... [mcp: truncated, showing lines %d-%d of %d; pass start_line and end_line to read more — use edit_file rather than write_file on partial reads]", start, actualEnd, totalLines)
 	}
 	return Result{Text: out}
 }
 
-func listDirectory(_ context.Context, s *Server, args json.RawMessage) Result {
+func listDirectory(ctx context.Context, s *Server, args json.RawMessage) Result {
 	var a struct {
 		Path  string `json:"path"`
 		Depth *int   `json:"depth"`
@@ -379,16 +397,26 @@ func listDirectory(_ context.Context, s *Server, args json.RawMessage) Result {
 		return textResult(out)
 	}
 
+	const maxVisited = 10_000
 	var names []string
 	truncated := false
+	visited := 0
 	var walk func(dir, prefix string, curDepth int)
 	walk = func(dir, prefix string, curDepth int) {
+		if ctx.Err() != nil {
+			return
+		}
 		entries, err := fs.ReadDir(fsys, dir)
 		if err != nil {
 			return
 		}
 		for _, e := range entries {
-			if truncated {
+			if ctx.Err() != nil || truncated {
+				return
+			}
+			visited++
+			if visited > maxVisited {
+				truncated = true
 				return
 			}
 			name := e.Name()
@@ -429,6 +457,9 @@ func listDirectory(_ context.Context, s *Server, args json.RawMessage) Result {
 		}
 	}
 	walk(rel, "", 1)
+	if ctx.Err() != nil {
+		return errorf("Error: cancelled")
+	}
 
 	out := strings.Join(names, "\n")
 	if truncated {
@@ -438,23 +469,54 @@ func listDirectory(_ context.Context, s *Server, args json.RawMessage) Result {
 }
 
 func clipMatchLine(line, query string, maxRunes int) string {
-	if maxRunes <= 0 || utf8.RuneCountInString(line) <= maxRunes {
+	if maxRunes <= 0 || len(line) <= maxRunes {
 		return line
 	}
-	runes := []rune(line)
 	byteIdx := strings.Index(line, query)
 	if byteIdx < 0 {
-		return string(runes[:maxRunes]) + "..."
+		n, pos := 0, 0
+		for pos < len(line) && n < maxRunes {
+			_, size := utf8.DecodeRuneInString(line[pos:])
+			pos += size
+			n++
+		}
+		if pos >= len(line) {
+			return line
+		}
+		return line[:pos] + "..."
 	}
-	matchStart := utf8.RuneCountInString(line[:byteIdx])
+	margin := (maxRunes + 1) * utf8.UTFMax
+	winStart := byteIdx - margin
+	if winStart < 0 {
+		winStart = 0
+	}
+	for winStart < byteIdx && !utf8.RuneStart(line[winStart]) {
+		winStart++
+	}
+	matchEndByte := byteIdx + len(query)
+	winEnd := matchEndByte + margin
+	if winEnd >= len(line) {
+		winEnd = len(line)
+	} else {
+		for winEnd > matchEndByte && !utf8.RuneStart(line[winEnd]) {
+			winEnd--
+		}
+	}
+
+	window := line[winStart:winEnd]
+	runes := []rune(window)
+	if winStart == 0 && winEnd == len(line) && len(runes) <= maxRunes {
+		return line
+	}
+	matchStart := utf8.RuneCountInString(line[winStart:byteIdx])
 	matchLen := utf8.RuneCountInString(query)
 	if matchLen >= maxRunes {
 		var b strings.Builder
-		if matchStart > 0 {
+		if winStart > 0 || matchStart > 0 {
 			b.WriteString("...")
 		}
-		b.WriteString(string(runes[matchStart : matchStart+matchLen]))
-		if matchStart+matchLen < len(runes) {
+		b.WriteString(query)
+		if winEnd < len(line) || matchStart+matchLen < len(runes) {
 			b.WriteString("...")
 		}
 		return b.String()
@@ -470,11 +532,11 @@ func clipMatchLine(line, query string, maxRunes int) string {
 		start = max(0, end-maxRunes)
 	}
 	var b strings.Builder
-	if start > 0 {
+	if winStart > 0 || start > 0 {
 		b.WriteString("...")
 	}
 	b.WriteString(string(runes[start:end]))
-	if end < len(runes) {
+	if winEnd < len(line) || end < len(runes) {
 		b.WriteString("...")
 	}
 	return b.String()
@@ -518,7 +580,7 @@ func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result 
 		}
 	}
 
-	const maxExtraCount = 5000
+	const maxExtraCount = 500
 	limit := s.fileLimit()
 	maxHits := s.searchHitLimit()
 	var hits []string
@@ -619,7 +681,7 @@ func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result 
 	out := truncate(strings.Join(hits, "\n"))
 	if extraHits > 0 {
 		if extraLimitHit {
-			out += fmt.Sprintf("\n... (+%d+ more matches; narrow path, glob or query)", extraHits)
+			out += fmt.Sprintf("\n... (%d+ more matches; narrow path, glob or query)", extraHits)
 		} else {
 			out += fmt.Sprintf("\n... (+%d more matches; narrow path, glob or query)", extraHits)
 		}

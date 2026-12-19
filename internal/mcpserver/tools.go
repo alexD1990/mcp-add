@@ -232,9 +232,33 @@ func GroupTools(group string) []string {
 	return names
 }
 
-// CompleteGroups returns the groups whose every tool is in names, and the
-// names that are in no complete group (tools of an incomplete group, or
-// tools that aren't ours).
+// legacyTools are the built-in tools that the old Python server.py generator
+// could emit. Newer tools like pytest and standalone git_branch are excluded
+// so user-defined tools with those names in a legacy server.py are kept as
+// custom tools.
+var legacyTools = map[string]bool{
+	"read_file":      true,
+	"list_directory": true,
+	"search_content": true,
+	"write_file":     true,
+	"edit_file":      true,
+	"git_status":     true,
+	"git_diff":       true,
+	"git_log":        true,
+	"git_commit":     true,
+	"go_build":       true,
+	"go_test":        true,
+}
+
+// IsLegacyTool reports whether name is one of the built-in tools that legacy
+// Python .mcp/server.py files could contain.
+func IsLegacyTool(name string) bool {
+	return legacyTools[name]
+}
+
+// CompleteGroups returns the legacy groups whose every tool is in names, and
+// the names that are in no complete group (tools of an incomplete group, or
+// tools that aren't legacy built-ins).
 func CompleteGroups(names []string) (groups, rest []string) {
 	have := map[string]bool{}
 	for _, n := range names {
@@ -242,15 +266,10 @@ func CompleteGroups(names []string) (groups, rest []string) {
 	}
 	matched := map[string]bool{}
 	inGroup := map[string]bool{}
-	// Evaluate "git" before "git_read" since "git" is a superset of "git_read",
-	// deriving the list from Groups so new groups are always included.
-	evalOrder := make([]string, 0, len(Groups))
-	for _, g := range Groups {
-		if g != "git_read" {
-			evalOrder = append(evalOrder, g)
-		}
-	}
-	evalOrder = append(evalOrder, "git_read")
+	// Only evaluate legacy-compatible groups (never "python", which server.py
+	// never generated). Evaluate "git" before "git_read" since "git" is a
+	// superset of "git_read".
+	evalOrder := []string{"read", "write", "git", "git_read", "go"}
 	for _, g := range evalOrder {
 		if g == "git_read" && matched["git"] {
 			continue

@@ -441,7 +441,7 @@ func TestFileSizeLimitsAndSearchBounds(t *testing.T) {
 		"many.txt": strings.Repeat("match-"+strings.Repeat("x", 60)+"\n", 1500),
 	})
 	c2 := start(t, manyDir, []string{"read"})
-	if text, isErr := c2.call("search_content", map[string]any{"path": ".", "query": "match-"}); isErr || !strings.HasSuffix(text, "\n... (+1400 more matches; narrow path, glob or query)") {
+	if text, isErr := c2.call("search_content", map[string]any{"path": ".", "query": "match-"}); isErr || !strings.HasSuffix(text, "\n... (500+ more matches; narrow path, glob or query)") {
 		t.Errorf("expected capped search output, got len=%d err=%v tail=%q", len(text), isErr, text[max(0, len(text)-80):])
 	}
 }
@@ -572,19 +572,19 @@ func TestReadFileLineRangesAndCap(t *testing.T) {
 	}
 
 	// File exceeding maxReadLines is capped at 5 lines with a clear footer.
-	wantCap := "line 1\nline 2\nline 3\nline 4\nline 5\n... (showing lines 1-5 of 10; pass start_line and end_line to read more)"
+	wantCap := "line 1\nline 2\nline 3\nline 4\nline 5\n... [mcp: truncated, showing lines 1-5 of 10; pass start_line and end_line to read more — use edit_file rather than write_file on partial reads]"
 	if text, isErr := c.call("read_file", map[string]any{"path": "ten.txt"}); isErr || text != wantCap {
 		t.Errorf("capped read =\n%q\nwant\n%q", text, wantCap)
 	}
 
 	// Explicit start_line and end_line slice cleanly.
-	wantSlice := "line 3\nline 4\nline 5\n... (showing lines 3-5 of 10; pass start_line and end_line to read more)"
+	wantSlice := "line 3\nline 4\nline 5\n... [mcp: truncated, showing lines 3-5 of 10; pass start_line and end_line to read more — use edit_file rather than write_file on partial reads]"
 	if text, isErr := c.call("read_file", map[string]any{"path": "ten.txt", "start_line": 3, "end_line": 5}); isErr || text != wantSlice {
 		t.Errorf("slice 3-5 =\n%q\nwant\n%q", text, wantSlice)
 	}
 
 	// Reading from start_line=6 without end_line reads remaining lines up to maxReadLines.
-	wantRest := "line 6\nline 7\nline 8\nline 9\nline 10\n... (showing lines 6-10 of 10; pass start_line and end_line to read more)"
+	wantRest := "line 6\nline 7\nline 8\nline 9\nline 10\n... [mcp: truncated, showing lines 6-10 of 10; pass start_line and end_line to read more — use edit_file rather than write_file on partial reads]"
 	if text, isErr := c.call("read_file", map[string]any{"path": "ten.txt", "start_line": 6}); isErr || text != wantRest {
 		t.Errorf("slice 6.. =\n%q\nwant\n%q", text, wantRest)
 	}
@@ -611,11 +611,13 @@ func TestReadFileLineRangesAndCap(t *testing.T) {
 func TestSearchContentGlobLongLinesAndCap(t *testing.T) {
 	dir := t.TempDir()
 	longLine := strings.Repeat("a", 2500) + "NEEDLE" + strings.Repeat("b", 2500)
+	mediumLine := strings.Repeat("a", 150) + "MEDIUM_TARGET" + strings.Repeat("b", 150)
 	writeFiles(t, dir, map[string]string{
 		"a.go":      "package a\n// match 1\n// match 2\n",
 		"b.go":      "package b\n// match 3\n// match 4\n// match 5\n",
 		"notes.txt": "match in txt\n",
 		"min.js":    longLine + "\n",
+		"med.js":    mediumLine + "\n",
 	})
 	c := start(t, dir, []string{"read"}, func(s *Server) { s.maxSearchHits = 3 })
 
@@ -641,6 +643,15 @@ func TestSearchContentGlobLongLinesAndCap(t *testing.T) {
 	}
 	if len(text) > maxSearchLineRunes+40 {
 		t.Errorf("clipped line too long (%d bytes): %q", len(text), text)
+	}
+
+	// Medium-length line (between maxSearchLineRunes and window margin) clips cleanly without panicking.
+	text, isErr = c.call("search_content", map[string]any{"path": ".", "query": "MEDIUM_TARGET"})
+	if isErr {
+		t.Fatalf("medium line search error: %s", text)
+	}
+	if !strings.Contains(text, "MEDIUM_TARGET") || !strings.Contains(text, "...") {
+		t.Errorf("clipped medium line missing MEDIUM_TARGET or ellipsis: %q", text)
 	}
 
 	// Empty query and invalid glob return errors.
@@ -709,5 +720,24 @@ func TestEditFileBatchAtomicityAndLineHints(t *testing.T) {
 	want := "line1 ALPHA\nline2 dup\nline4 GAMMA\nline5 dup\nline6 delta\n"
 	if got := readBack(t, dir, "a.txt"); got != want {
 		t.Errorf("after batch edit =\n%q\nwant\n%q", got, want)
+	}
+}
+
+func TestReadFileCharCapReportsActualEndLine(t *testing.T) {
+	dir := t.TempDir()
+	// 20 lines of 5,000 chars each (including '\n') = 100,000 chars total.
+	line := strings.Repeat("a", 4999) + "\n"
+	writeFiles(t, dir, map[string]string{
+		"wide.txt": strings.Repeat(line, 20),
+	})
+	c := start(t, dir, []string{"read"})
+
+	text, isErr := c.call("read_file", map[string]any{"path": "wide.txt"})
+	if isErr {
+		t.Fatalf("read_file wide.txt error: %s", text)
+	}
+	wantFooter := "\n... [mcp: truncated, showing lines 1-10 of 20; pass start_line and end_line to read more — use edit_file rather than write_file on partial reads]"
+	if !strings.HasSuffix(text, wantFooter) {
+		t.Errorf("expected footer %q, got tail %q", wantFooter, text[max(0, len(text)-180):])
 	}
 }

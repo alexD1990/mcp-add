@@ -501,6 +501,138 @@ func TestCompleteGroups(t *testing.T) {
 	}
 }
 
+func TestCompleteGroupsTreatsCustomPytestAsRest(t *testing.T) {
+	g, rest := CompleteGroups([]string{"read_file", "list_directory", "search_content", "pytest"})
+	if strings.Join(g, ",") != "read" || strings.Join(rest, ",") != "pytest" {
+		t.Errorf("CompleteGroups(read+pytest) = groups %v rest %v, want [read] [pytest]", g, rest)
+	}
+	g2, rest2 := CompleteGroups([]string{"read_file", "list_directory", "search_content", "git_branch"})
+	if strings.Join(g2, ",") != "read" || strings.Join(rest2, ",") != "git_branch" {
+		t.Errorf("CompleteGroups(read+git_branch) = groups %v rest %v, want [read] [git_branch]", g2, rest2)
+	}
+	if !IsLegacyTool("read_file") || !IsLegacyTool("git_commit") || !IsLegacyTool("go_test") {
+		t.Error("expected legacy tools to return true from IsLegacyTool")
+	}
+	if IsLegacyTool("pytest") || IsLegacyTool("git_branch") || IsLegacyTool("custom_tool") {
+		t.Error("expected non-legacy tools to return false from IsLegacyTool")
+	}
+}
+
+func TestGitSubdirIsolationAndBranchSafety(t *testing.T) {
+	dir := gitRepo(t)
+	writeFiles(t, dir, map[string]string{
+		"outside.txt":    "out1\n",
+		"sub/inside.txt": "in1\n",
+	})
+	gitOut(t, dir, "add", "outside.txt", "sub/inside.txt")
+	gitOut(t, dir, "commit", "-q", "-m", "add outside and inside")
+
+	writeFiles(t, dir, map[string]string{
+		"outside.txt":    "out2\n",
+		"sub/inside.txt": "in2\n",
+	})
+
+	subDir := filepath.Join(dir, "sub")
+	cSub := start(t, subDir, allGroups)
+
+	// git_status on sub/ only shows inside.txt, never outside.txt.
+	if text, isErr := cSub.call("git_status", nil); isErr || !strings.Contains(text, "inside.txt") || strings.Contains(text, "outside.txt") {
+		t.Errorf("subdir git_status = %q (err=%v)", text, isErr)
+	}
+
+	// git_diff on sub/ (both working tree and with ref="HEAD~1") only shows inside.txt.
+	if text, isErr := cSub.call("git_diff", nil); isErr || !strings.Contains(text, "+in2") || strings.Contains(text, "outside.txt") || strings.Contains(text, "+out2") {
+		t.Errorf("subdir git_diff = %q (err=%v)", text, isErr)
+	}
+	if text, isErr := cSub.call("git_diff", map[string]any{"ref": "HEAD~1"}); isErr || !strings.Contains(text, "+in2") || strings.Contains(text, "outside.txt") || strings.Contains(text, "+out2") {
+		t.Errorf("subdir git_diff ref=HEAD~1 = %q (err=%v)", text, isErr)
+	}
+
+	// git_log on sub/ only shows commits touching sub/ (not "first" which only touched README.md).
+	if text, isErr := cSub.call("git_log", nil); isErr || !strings.Contains(text, "add outside and inside") || strings.Contains(text, "first") {
+		t.Errorf("subdir git_log = %q (err=%v)", text, isErr)
+	}
+
+	// git_branch mutating actions on sub/ are rejected because sub/ is not the git root.
+	for _, args := range []map[string]any{
+		{"action": "switch", "name": "main"},
+		{"action": "create", "name": "sub-branch"},
+		{"action": "delete", "name": "main"},
+	} {
+		if text, isErr := cSub.call("git_branch", args); !isErr || !strings.Contains(text, "git repository root") {
+			t.Errorf("subdir git_branch %v = %q (err=%v), want root error", args, text, isErr)
+		}
+	}
+
+	// On repo root: branch tracking .mcp/config.json cannot be switched to.
+	gitOut(t, dir, "checkout", "--", "outside.txt", "sub/inside.txt")
+	gitOut(t, dir, "checkout", "-q", "-b", "with-mcp")
+	writeFiles(t, dir, map[string]string{".mcp/config.json": `{"groups":["read"]}`})
+	gitOut(t, dir, "add", ".mcp/config.json")
+	gitOut(t, dir, "commit", "-q", "-m", "track mcp config")
+	gitOut(t, dir, "checkout", "-q", "main")
+
+	cRoot := start(t, dir, allGroups)
+	if text, isErr := cRoot.call("git_branch", map[string]any{"action": "switch", "name": "with-mcp"}); !isErr || !strings.Contains(text, ".mcp/config.json") {
+		t.Errorf("switch to branch tracking .mcp = %q (err=%v), want refusal naming .mcp/config.json", text, isErr)
+	}
+	if text, isErr := cRoot.call("git_branch", map[string]any{"action": "create", "name": "from-mcp", "from": "with-mcp"}); !isErr || !strings.Contains(text, ".mcp/config.json") {
+		t.Errorf("create from branch tracking .mcp = %q (err=%v), want refusal naming .mcp/config.json", text, isErr)
+	}
+}
+
+func TestGitStatusDoesNotTouchIndexInReadMode(t *testing.T) {
+	dir := gitRepo(t)
+	c := start(t, dir, []string{"read", "git_read"})
+	if text, isErr := c.call("git_status", nil); isErr || text != "## main" {
+		t.Errorf("git_status in read mode = %q (err=%v)", text, isErr)
+	}
+}
+
+func TestPytestNodeIDAndDashPrefix(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"test_sample.py": "def test_ok():\n    assert True\n\ndef test_fail():\n    assert False\n",
+		"-dash_test.py":  "def test_dash():\n    assert True\n",
+	})
+	c := start(t, dir, []string{"python"})
+
+	// Invalid node IDs and escaping paths are rejected before running pytest.
+	for _, tc := range []struct {
+		path string
+		want string
+	}{
+		{"test_sample.py::", "invalid pytest node ID"},
+		{"test_sample.py::-k", "invalid pytest node ID"},
+		{"../escape.py::test_ok", errOutside},
+		{"missing.py::test_ok", "path not found"},
+	} {
+		if text, isErr := c.call("pytest", map[string]any{"path": tc.path}); !isErr || !strings.Contains(text, tc.want) {
+			t.Errorf("pytest(%q) = %q (err=%v), want %q", tc.path, text, isErr, tc.want)
+		}
+	}
+
+	// Live pytest run verifies node-ID and leading-dash filename handling.
+	t.Run("live", func(t *testing.T) {
+		py := "python3"
+		if runtime.GOOS == "windows" {
+			py = "python"
+		}
+		if _, err := exec.LookPath(py); err != nil {
+			t.Skip("python not installed")
+		}
+		if err := exec.Command(py, "-m", "pytest", "--version").Run(); err != nil {
+			t.Skip("pytest not installed")
+		}
+		if text, isErr := c.call("pytest", map[string]any{"path": "test_sample.py::test_ok"}); isErr || strings.HasPrefix(text, "exit code") || !strings.Contains(text, "1 passed") {
+			t.Errorf("pytest node ID = %q (err=%v)", text, isErr)
+		}
+		if text, isErr := c.call("pytest", map[string]any{"path": "-dash_test.py"}); isErr || strings.HasPrefix(text, "exit code") || !strings.Contains(text, "1 passed") {
+			t.Errorf("pytest dash-prefixed file = %q (err=%v)", text, isErr)
+		}
+	})
+}
+
 func TestDescriptionsMatchPython(t *testing.T) {
 	// The model reads these; they were the docstrings in server.py.
 	want := map[string]string{
