@@ -77,7 +77,7 @@ All commands take a folder as the last argument, e.g. `mcp add -w ~/projects/oth
 | `go_build`, `go_test` | with `-w`, if the folder has a `go.mod` |
 | `pytest` | with `-w`, in a Python project |
 
-It can't write inside `.git/` or `.mcp/` (so it can't give itself more tools). `git_commit` and `git_branch` never push, `git_commit` won't commit `.` (the whole folder), and `git_branch` won't force-delete unmerged branches. Both apps run the same server, so they get the same tools.
+It can't write inside `.git/` or `.mcp/` (so it can't give itself more tools). `git_commit` and `git_branch` never push, `git_commit` won't commit `.` (the whole folder), and `git_branch` won't force-delete unmerged branches. When enabled with `-w` in a Go or Python project, `go_build`, `go_test` and `pytest` run the project's own build and test code. Both apps run the same server, so they get the same tools.
 
 `mcp add` won't run in your home folder or the root of a drive, since the AI could then read everything there.
 

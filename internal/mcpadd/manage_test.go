@@ -278,6 +278,10 @@ func TestParseAndGroupTools(t *testing.T) {
 			"read: read_file list_directory search_content"},
 		{"read+git", legacyPy([]string{"read", "git_read"}), "read +", "read-only + git",
 			"read: read_file list_directory search_content | git: git_status git_diff git_log"},
+		{"read+git write", legacyPy([]string{"read", "git"}), "read +", "read + git",
+			"read: read_file list_directory search_content | git: git_status git_diff git_log git_commit git_branch"},
+		{"read+write+git_read", legacyPy([]string{"read", "write", "git_read"}), "read/write +", "read + write + git (read-only)",
+			"read: read_file list_directory search_content | write: write_file edit_file | git: git_status git_diff git_log"},
 		{"write", legacyPy([]string{"read", "write", "git"}), "read/write +", "read + write + git",
 			"read: read_file list_directory search_content | write: write_file edit_file | git: git_status git_diff git_log git_commit git_branch"},
 		{"write+go", legacyPy([]string{"read", "write", "git", "go"}), "read/write +", "read + write + git + go",
@@ -301,6 +305,9 @@ func TestParseAndGroupTools(t *testing.T) {
 		if got := ToolSummary(groups); got != c.summary {
 			t.Errorf("%s: summary = %q, want %q", c.name, got, c.summary)
 		}
+	}
+	if got := ToolSummary(groupTools([]string{"read", "git_read", "write"})); got != "read + git (read-only) + write" {
+		t.Errorf("groupTools read+git_read+write summary = %q", got)
 	}
 	if got := ServerMode([]ToolGroup{{"write", []string{"write_file"}}}); got != "write" {
 		t.Errorf("write without read: got %q", got)

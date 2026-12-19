@@ -84,8 +84,9 @@ type Server struct {
 }
 
 // New opens dir and makes a server with the tools in groups ("read",
-// "write", "git", "go"). name and version are shown to the app. log gets
-// diagnostics (the apps put a server's stderr in their MCP logs).
+// "git_read", "write", "git", "go", "python"). name and version are shown to
+// the app. log gets diagnostics (the apps put a server's stderr in their MCP
+// logs).
 func New(dir, name, version string, groups []string, log io.Writer) (*Server, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {

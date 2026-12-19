@@ -89,18 +89,28 @@ func ServerMode(groups []ToolGroup) string {
 	return mode
 }
 
+func isReadOnlyGitGroup(g ToolGroup) bool {
+	return (g.Name == "git" || g.Name == "git_read") &&
+		!slices.Contains(g.Tools, "git_commit") &&
+		!slices.Contains(g.Tools, "git_branch")
+}
+
 // ToolSummary is the long form mcp add prints: "read-only",
 // "read-only + git", "read + write + git", "read + write + git + go".
 func ToolSummary(groups []ToolGroup) string {
 	if len(groups) == 1 && groups[0].Name == "read" {
 		return "read-only"
 	}
-	if len(groups) == 2 && groups[0].Name == "read" && (groups[1].Name == "git" || groups[1].Name == "git_read") {
+	if len(groups) == 2 && groups[0].Name == "read" && isReadOnlyGitGroup(groups[1]) {
 		return "read-only + git"
 	}
 	names := make([]string, len(groups))
 	for i, g := range groups {
-		names[i] = g.Name
+		if isReadOnlyGitGroup(g) {
+			names[i] = "git (read-only)"
+		} else {
+			names[i] = g.Name
+		}
 	}
 	return strings.Join(names, " + ")
 }

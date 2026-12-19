@@ -14,7 +14,7 @@ type Options struct {
 	Name       string // server name; default: directory name
 	Client     string // --client: "claude", "antigravity", a comma list, or "all"
 	ConfigPath string // explicit client config file (needs a single client)
-	Write      bool   // also add write, edit and git tools (+ go tools if go.mod exists)
+	Write      bool   // also add write, edit and git tools (+ go/python tools if detected)
 	Verbose    bool   // status: list every tool under each server
 }
 
@@ -80,14 +80,17 @@ func hasPythonProject(dir string) bool {
 		"pytest.ini",
 		".pytest.ini",
 		"tox.ini",
+		"conftest.py",
 		"setup.py",
 		"setup.cfg",
-		"requirements.txt",
-		"requirements-dev.txt",
 	} {
 		if fileExists(filepath.Join(dir, name)) {
 			return true
 		}
+	}
+	if (fileExists(filepath.Join(dir, "requirements.txt")) || fileExists(filepath.Join(dir, "requirements-dev.txt"))) &&
+		(dirExists(filepath.Join(dir, "tests")) || dirExists(filepath.Join(dir, "test"))) {
+		return true
 	}
 	return false
 }

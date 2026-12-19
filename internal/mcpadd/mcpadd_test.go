@@ -719,3 +719,63 @@ func TestAddWriteDetectsPythonProject(t *testing.T) {
 		t.Errorf("output missing (read + write + git + python):\n%s", out)
 	}
 }
+
+func TestHasPythonProjectStrictDetection(t *testing.T) {
+	// requirements.txt alone without tests/ or test/ does not trigger python.
+	dirReqOnly := t.TempDir()
+	writeFile(t, filepath.Join(dirReqOnly, "requirements.txt"), "requests==2.32.0\n")
+	if hasPythonProject(dirReqOnly) {
+		t.Error("requirements.txt alone should not trigger python detection")
+	}
+
+	// requirements.txt + tests/ triggers python.
+	dirReqTests := t.TempDir()
+	writeFile(t, filepath.Join(dirReqTests, "requirements.txt"), "pytest\n")
+	mkdir(t, filepath.Join(dirReqTests, "tests"))
+	if !hasPythonProject(dirReqTests) {
+		t.Error("requirements.txt + tests/ should trigger python detection")
+	}
+
+	// requirements-dev.txt + test/ triggers python.
+	dirReqDevTest := t.TempDir()
+	writeFile(t, filepath.Join(dirReqDevTest, "requirements-dev.txt"), "pytest\n")
+	mkdir(t, filepath.Join(dirReqDevTest, "test"))
+	if !hasPythonProject(dirReqDevTest) {
+		t.Error("requirements-dev.txt + test/ should trigger python detection")
+	}
+
+	// Dedicated Python project/test markers always trigger python.
+	for _, marker := range []string{"pyproject.toml", "pytest.ini", ".pytest.ini", "tox.ini", "conftest.py", "setup.py", "setup.cfg"} {
+		d := t.TempDir()
+		writeFile(t, filepath.Join(d, marker), "")
+		if !hasPythonProject(d) {
+			t.Errorf("%s should trigger python detection", marker)
+		}
+	}
+}
+
+func TestAddKeepsPythonServerWithCustomPytest(t *testing.T) {
+	for _, customTool := range []string{"pytest", "git_branch"} {
+		t.Run(customTool, func(t *testing.T) {
+			f := newAddFixture(t)
+			mkdir(t, filepath.Join(f.repo, ".mcp"))
+			py := legacyPy([]string{"read"}, customTool)
+			writeFile(t, filepath.Join(f.repo, ".mcp", "server.py"), py)
+			writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"),
+				`{"version":"1.0","servers":{"repo":{"command":"/opt/py/bin/python3","args":["x"]}}}`)
+
+			out := f.add(t, "", Options{Client: "claude"})
+			e := entryOf(t, f.claude, "repo")
+			if e.Kind != kindLegacy || e.Command != "/opt/py/bin/python3" {
+				t.Errorf("entry = %+v, want legacy Python entry", e)
+			}
+			if !fileExists(filepath.Join(f.repo, ".mcp", "server.py")) || fileExists(filepath.Join(f.repo, ".mcp", "server.py.old")) {
+				t.Error("server.py should be kept and not retired")
+			}
+			wantMsg := fmt.Sprintf("tools of its own (%s)", customTool)
+			if !strings.Contains(out, wantMsg) {
+				t.Errorf("output missing %q:\n%s", wantMsg, out)
+			}
+		})
+	}
+}

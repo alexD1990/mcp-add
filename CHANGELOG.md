@@ -25,19 +25,50 @@ All notable changes to `mcp` are listed here. The format follows
 - `git_diff` and `git_log`: optional `path` filter (literal pathspec after `--`)
   and optional `ref` on `git_diff` (with flag-injection checks).
 - `git_branch` (with `-w`): list, switch, create (with optional `from`), or
-  safely delete (`git branch -d`, never `-D`) local branches without pushing.
+  safely delete (`git branch -d`, never `-D`) local branches without pushing
+  (requires the server folder to be the git repository root and refuses
+  switches touching `.mcp/` or `.git/`).
 - `go_test`: optional `path` (package directory or `...` pattern) and `filter`
-  (`-run`) arguments.
+  (`-run=...`) arguments.
 - `pytest` tool (`python` group): automatically added by `mcp add -w` in Python
-  projects (`pyproject.toml`, `pytest.ini`, `requirements.txt`, …), resolving
-  project `.venv`/`venv` first, then `uv` (when `uv.lock` is present), then
-  global `pytest`/`python -m pytest`, with optional `path` and `filter` (`-k`).
+  projects (`pyproject.toml`, `pytest.ini`, `conftest.py`, `setup.py`,
+  `setup.cfg`, `tox.ini`, or `requirements*.txt` alongside a `tests/`/`test/`
+  folder), resolving project `.venv`/`venv` first, then `uv` (when `uv.lock`
+  is present), then global `pytest`/`python -m pytest`, with optional `path`
+  (including `file.py::test_name` node IDs) and `filter` (`-k=...`).
 
 ### Changed
 
 - `mcp add` (without `-w`) now automatically includes read-only git tools
   (`git_status`, `git_diff`, `git_log` via the `git_read` group) when the
   folder is a git repo; `mcp add -w` upgrades to the full `git` group.
+- `read_file` now applies a default 500-line / 50,000-character cap on large
+  files, reporting the exact last displayed line with `start_line`/`end_line`
+  pagination and a reminder to use `edit_file` rather than `write_file` on
+  partial reads.
+- `search_content` now caps results at 100 hits (counting up to `500+`
+  remaining matches) and rejects an empty `query`.
+- Existing servers with the `git` group (including upgraded v0.2 `server.py`
+  servers) now also receive `git_branch` (restricted to the git repository
+  root, with `.mcp/` protection).
+- `.mcp/config.json` written by `v0.4.0` may contain the new `git_read` and
+  `python` group names (requires `mcp` `v0.4.0+` if the same folder is shared
+  across environments such as Windows and WSL).
+
+### Security
+
+- Git read commands (`git_status`, `git_diff`, `git_log`) run with
+  `--no-optional-locks`, `-c core.fsmonitor=false`, `-c diff.external=` (plus
+  `--no-ext-diff --no-textconv --relative` on `git_diff`), and are always
+  scoped to the server folder with `-- .` when no `path` is given.
+- `git_branch` requires the server folder to be the git repository root for
+  mutating actions, disables hooks during `git switch`, and refuses branch
+  switches when `.mcp/` or `.git/` is tracked in the current index or target
+  ref.
+- Command semaphore slots are acquired before taking `fsMu`/`gitMu` so queued
+  commands never block file reads; `pytest` prefixes path targets with `./`
+  and passes `-k=<filter>`; `list_directory` honours cancellation and caps
+  recursive traversal at 10,000 visited entries.
 
 ## [0.3.1] - 2026-12-17
 
