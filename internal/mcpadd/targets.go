@@ -71,7 +71,7 @@ func (u *UI) addTargets(opts Options, dir string) ([]target, error) {
 		if dir != "" {
 			var existing []target
 			for _, t := range found {
-				refs, err := ourServers(t.path)
+				refs, err := ourServers(t.c, t.path)
 				if err != nil {
 					continue
 				}
@@ -94,7 +94,7 @@ func (u *UI) addTargets(opts Options, dir string) ([]target, error) {
 		if len(found) == 2 {
 			all = "Both"
 		}
-		choice := u.Choose("Found "+strings.Join(names, " and ")+". Add the server to:", append([]string{all}, names...), 0)
+		choice := u.Choose("Found "+joinNames(names)+". Add the server to:", append([]string{all}, names...), 0)
 		if choice == 0 {
 			return found, nil
 		}

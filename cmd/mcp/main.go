@@ -1,5 +1,5 @@
 // Command mcp scaffolds a local MCP server for a directory and registers it
-// with Claude Desktop and/or Google Antigravity.
+// with Claude Desktop, Google Antigravity and OpenCode.
 package main
 
 import (
@@ -15,7 +15,7 @@ import (
 
 var version = "dev" // set with -ldflags "-X main.version=..."
 
-const usage = `mcp — set up local MCP servers for Claude Desktop and Antigravity, and keep them in sync
+const usage = `mcp — set up local MCP servers for Claude Desktop, Antigravity and OpenCode, and keep them in sync
 
 Usage:
   mcp add [flags] [dir]      Set up dir's MCP server and add it to the installed
@@ -39,6 +39,7 @@ add:
                          installed apps; asks when there are several):
                            claude                Claude Desktop
                            antigravity           Google Antigravity (2.0, IDE and CLI)
+                           opencode              OpenCode
                            claude,antigravity    both
                            all                   every client that is installed
 
@@ -58,8 +59,9 @@ status:
 
 Common flags:
   --config-path string   Path to the client's config file (normally found
-                         automatically): claude_desktop_config.json, or
-                         ~/.gemini/config/mcp_config.json for Antigravity.
+                         automatically): claude_desktop_config.json,
+                         ~/.gemini/config/mcp_config.json for Antigravity, or
+                         ~/.config/opencode/opencode.json for OpenCode.
                          Needs a single --client.
   -y, --yes              Answer yes to every prompt
 

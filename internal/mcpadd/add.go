@@ -12,7 +12,7 @@ import (
 type Options struct {
 	Dir        string // directory to expose; default: cwd
 	Name       string // server name; default: directory name
-	Client     string // --client: "claude", "antigravity", a comma list, or "all"
+	Client     string // --client: "claude", "antigravity", "opencode", a comma list, or "all"
 	ConfigPath string // explicit client config file (needs a single client)
 	Write      bool   // also add write, edit and git tools (+ go/python tools if detected)
 	Verbose    bool   // status: list every tool under each server
@@ -99,7 +99,7 @@ func hasPythonProject(dir string) bool {
 // dir's server (on either side of WSL).
 func registeredHere(dir string, targets []target) bool {
 	for _, t := range append(detected(Clients), targets...) {
-		refs, err := ourServers(t.path)
+		refs, err := ourServers(t.c, t.path)
 		if err != nil {
 			continue
 		}
@@ -201,7 +201,7 @@ func Run(opts Options, u *UI) error {
 			if inTargets(targets, t) {
 				continue
 			}
-			n, err := repointEntries(t.path, dir, exe)
+			n, err := repointEntries(t.c, t.path, dir, exe)
 			if err != nil {
 				return err
 			}
@@ -211,7 +211,7 @@ func Run(opts Options, u *UI) error {
 		}
 	}
 
-	done, err := u.register(targets, name, dir, func(t target) map[string]any { return serveEntry(exe, dir, t.path) })
+	done, err := u.register(targets, name, dir, func(t target) map[string]any { return serveEntryFor(t.c, exe, dir, t.path) })
 	if err != nil {
 		return err
 	}
@@ -247,7 +247,7 @@ func (u *UI) addPython(dir, name string, l local, targets []target, own []string
 		u.Printf("  Keeping .mcp/server.py on Python: it has tools of its own (%s).\n", strings.Join(own, ", "))
 	}
 	done, err := u.register(targets, name, dir, func(t target) map[string]any {
-		return legacyEntry(python, localScript(dir), t.path)
+		return legacyEntryFor(t.c, python, localScript(dir), t.path)
 	})
 	if err != nil {
 		return err
@@ -264,7 +264,7 @@ func (u *UI) addPython(dir, name string, l local, targets []target, own []string
 // pythonFromApps finds the Python an app uses to run dir's server.py.
 func pythonFromApps(dir string) string {
 	for _, t := range detected(Clients) {
-		refs, _ := ourServers(t.path)
+		refs, _ := ourServers(t.c, t.path)
 		for _, e := range refs {
 			if e.Kind == kindLegacy && e.Command != "" && e.isForHere(dir) {
 				return e.Command

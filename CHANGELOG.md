@@ -6,6 +6,13 @@ All notable changes to `mcp` are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- OpenCode support: `mcp add`, `mcp status` and `mcp remove` manage servers in
+  `~/.config/opencode/opencode.json` (or `.jsonc`, including comments and
+  trailing commas) under `mcp.servers`. Use `--client opencode` to pick it
+  explicitly; it is detected and offered like the other clients.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

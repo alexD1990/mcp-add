@@ -21,18 +21,14 @@ var ErrAborted = errors.New("aborted")
 // keeps the fields the app added; anything else under that name is only
 // replaced after asking.
 func (u *UI) RegisterServer(c *Client, configPath, name, dir string, entry map[string]any) error {
-	cfg, err := readConfig(configPath)
+	cfg, err := readClientConfig(c, configPath)
 	if err != nil {
 		return err
 	}
 
-	servers := map[string]any{}
-	if raw, ok := cfg[rootKey]; ok && raw != nil {
-		m, ok := raw.(map[string]any)
-		if !ok {
-			return fmt.Errorf("'%s' in %s is not an object. Fix the config file first", rootKey, configPath)
-		}
-		servers = m
+	servers, err := c.serversForWrite(cfg, configPath)
+	if err != nil {
+		return err
 	}
 
 	if old, exists := servers[name]; exists {
@@ -48,16 +44,28 @@ func (u *UI) RegisterServer(c *Client, configPath, name, dir string, entry map[s
 	} else {
 		servers[name] = entry
 	}
-	cfg[rootKey] = servers
 	return writeJSONAtomic(configPath, cfg)
+}
+
+// readClientConfig reads a client's config, accepting JSONC when the client
+// supports it.
+func readClientConfig(c *Client, path string) (map[string]any, error) {
+	return readConfigAs(path, c != nil && c.jsonc)
 }
 
 // readConfig parses a JSON config file. A missing or empty file gives an empty map.
 func readConfig(path string) (map[string]any, error) {
+	return readConfigAs(path, false)
+}
+
+func readConfigAs(path string, jsonc bool) (map[string]any, error) {
 	cfg := map[string]any{}
 	data, err := os.ReadFile(path)
 	switch {
 	case err == nil:
+		if jsonc {
+			data = stripJSONC(data)
+		}
 		if len(bytes.TrimSpace(data)) > 0 {
 			if err := json.Unmarshal(data, &cfg); err != nil {
 				return nil, fmt.Errorf("could not parse %s: %w", path, err)
@@ -71,6 +79,98 @@ func readConfig(path string) (map[string]any, error) {
 		cfg = map[string]any{}
 	}
 	return cfg, nil
+}
+
+// stripJSONC removes // and /* */ comments and trailing commas so JSONC can
+// be read by encoding/json. String literals are kept as they are.
+func stripJSONC(data []byte) []byte {
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+
+	// Remove comments.
+	noComments := make([]byte, 0, len(data))
+	inString, escaped := false, false
+	for i := 0; i < len(data); i++ {
+		b := data[i]
+		if inString {
+			noComments = append(noComments, b)
+			switch {
+			case escaped:
+				escaped = false
+			case b == '\\':
+				escaped = true
+			case b == '"':
+				inString = false
+			}
+			continue
+		}
+		if b == '"' {
+			inString = true
+			noComments = append(noComments, b)
+			continue
+		}
+		if b == '/' && i+1 < len(data) && data[i+1] == '/' {
+			i += 2
+			for i < len(data) && data[i] != '\n' {
+				i++
+			}
+			if i < len(data) {
+				noComments = append(noComments, '\n')
+			}
+			continue
+		}
+		if b == '/' && i+1 < len(data) && data[i+1] == '*' {
+			i += 2
+			for i+1 < len(data) && !(data[i] == '*' && data[i+1] == '/') {
+				if data[i] == '\n' {
+					noComments = append(noComments, '\n')
+				}
+				i++
+			}
+			if i+1 >= len(data) {
+				// Unterminated comment: leave markers for the parser to reject.
+				noComments = append(noComments, '/', '*')
+				break
+			}
+			i++ // skip the '/'
+			continue
+		}
+		noComments = append(noComments, b)
+	}
+
+	// Remove commas followed only by whitespace before } or ].
+	out := make([]byte, 0, len(noComments))
+	inString, escaped = false, false
+	for i := 0; i < len(noComments); i++ {
+		b := noComments[i]
+		if inString {
+			out = append(out, b)
+			switch {
+			case escaped:
+				escaped = false
+			case b == '\\':
+				escaped = true
+			case b == '"':
+				inString = false
+			}
+			continue
+		}
+		if b == '"' {
+			inString = true
+			out = append(out, b)
+			continue
+		}
+		if b == ',' {
+			j := i + 1
+			for j < len(noComments) && (noComments[j] == ' ' || noComments[j] == '	' || noComments[j] == '\n' || noComments[j] == '\r') {
+				j++
+			}
+			if j < len(noComments) && (noComments[j] == '}' || noComments[j] == ']') {
+				continue
+			}
+		}
+		out = append(out, b)
+	}
+	return out
 }
 
 // resolveTargetPath resolves symlinks on path, including a dangling symlink

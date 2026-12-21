@@ -206,16 +206,16 @@ func upgradeFolder(dir, name string, groups []string) error {
 // repointEntries makes every entry in the config at path that runs dir's
 // server (old or new form) start `mcp serve dir` with exe. Returns how many
 // it changed.
-func repointEntries(path, dir, exe string) (int, error) {
-	cfg, err := readConfig(path)
+func repointEntries(c *Client, path, dir, exe string) (int, error) {
+	cfg, err := readClientConfig(c, path)
 	if err != nil {
 		return 0, err
 	}
-	servers, _ := cfg[rootKey].(map[string]any)
+	servers, _ := c.serversIn(cfg, path)
 	n := 0
 	for name, raw := range servers {
 		if e, ours := parseEntry(name, raw); ours && e.isForHere(dir) {
-			servers[name] = mergeEntry(raw, serveEntry(exe, dir, path))
+			servers[name] = mergeEntry(raw, serveEntryFor(c, exe, dir, path))
 			n++
 		}
 	}

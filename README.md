@@ -1,6 +1,6 @@
 # mcp-add
 
-Let Claude Desktop or Google Antigravity work with a project folder, with one command.
+Let Claude Desktop, Google Antigravity or OpenCode work with a project folder, with one command.
 
 `mcp add` sets up an MCP server for the folder and connects it to your AI apps. The AI can then read the project, and if you allow it, edit files and make git commits. Nothing outside the folder is reachable. The server is built into `mcp`: no Python, no packages.
 
@@ -26,7 +26,7 @@ powershell -c "irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/inst
 
 ## Quick start
 
-1. Start Claude Desktop and/or Antigravity once, so `mcp` can find them.
+1. Start Claude Desktop, Antigravity or OpenCode (whichever you use) once, so `mcp` can find them.
 2. Open a **new** terminal and go to a project folder:
 
    ```sh
@@ -35,7 +35,7 @@ powershell -c "irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/inst
    mcp add -w    # ...or also edit files and make git commits
    ```
 
-   If you have both apps, `mcp add` asks which one to use. Press Enter for both.
+   If you use more than one app, `mcp add` asks which one(s) to use. Press Enter for all of them.
 3. Restart the app. Your project shows up as an MCP server named after the folder.
 
 That's it. Run `mcp status` to see your servers, and `mcp remove` in the folder to take one away.
@@ -62,7 +62,7 @@ All commands take a folder as the last argument, e.g. `mcp add -w ~/projects/oth
 
 | Option | What it does |
 |---|---|
-| `--client claude` / `antigravity` / `all` | Pick the app without being asked |
+| `--client claude` / `antigravity` / `opencode` / `all` | Pick the app without being asked |
 | `--name <name>` | Use another server name than the folder name |
 | `-y` | Say yes to every question |
 | `--config-path <file>` | Use this app config file (with one `--client`) |
@@ -77,7 +77,7 @@ All commands take a folder as the last argument, e.g. `mcp add -w ~/projects/oth
 | `go_build`, `go_test` | with `-w`, if the folder has a `go.mod` |
 | `pytest` | with `-w`, in a Python project |
 
-It can't write inside `.git/` or `.mcp/` (so it can't give itself more tools). `git_commit` and `git_branch` never push, `git_commit` won't commit `.` (the whole folder), and `git_branch` won't force-delete unmerged branches. When enabled with `-w` in a Go or Python project, `go_build`, `go_test` and `pytest` run the project's own build and test code. Both apps run the same server, so they get the same tools.
+It can't write inside `.git/` or `.mcp/` (so it can't give itself more tools). `git_commit` and `git_branch` never push, `git_commit` won't commit `.` (the whole folder), and `git_branch` won't force-delete unmerged branches. When enabled with `-w` in a Go or Python project, `go_build`, `go_test` and `pytest` run the project's own build and test code. Every app runs the same server, so they get the same tools.
 
 `mcp add` won't run in your home folder or the root of a drive, since the AI could then read everything there.
 
@@ -104,12 +104,13 @@ Each change is asked for separately (`[y/N]`). Nothing changes unless you answer
     "env": { "MCP_ADD": "1" }
   }
   ```
-  `MCP_ADD` marks the entries that `mcp status` and `mcp remove` manage. Everything else in those files is left alone, also fields the app adds to the entry.
+  `MCP_ADD` marks the entries that `mcp status` and `mcp remove` manage. In OpenCode's config the entry lives under `mcp.servers` with the executable and its arguments in one `command` array and `MCP_ADD` under `environment`. Everything else in those files is left alone, also fields the app adds to the entry. OpenCode's JSONC comments and trailing commas are accepted when reading; writing the file saves it as JSON.
 
 | App | Config file |
 |---|---|
 | Claude Desktop | Windows: `%APPDATA%\Claude\` or, for the Store version, `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\Claude\`<br>macOS: `~/Library/Application Support/Claude/` |
 | Antigravity | `~/.gemini/config/mcp_config.json` (shared by Antigravity 2.0, IDE and CLI) |
+| OpenCode | `~/.config/opencode/opencode.json` (or `opencode.jsonc`) |
 
 From WSL, `mcp` finds the Windows apps and starts the server through `wsl.exe`.
 
