@@ -49,7 +49,7 @@ That's it. Run `mcp status` to see your servers, and `mcp remove` in the folder 
 | Command | What it does |
 |---|---|
 | `mcp add` | Add a read-only server for this folder (plus git reading in a git repo) |
-| `mcp add -w` | Add one that can also write files, use git, and run `go build`/`go test` or `pytest` |
+| `mcp add -w` | Add one that can also write files, use git, and run the project's tests (Go, Python, JavaScript and TypeScript) |
 | `mcp status` | List your servers per app, and offer to clean up broken ones |
 | `mcp status -v` | Same, with every tool listed |
 | `mcp remove` | Remove this folder's server from all apps, and delete its `.mcp/` folder |
@@ -73,11 +73,12 @@ All commands take a folder as the last argument, e.g. `mcp add -w ~/projects/oth
 |---|---|
 | `read_file`, `list_directory`, `search_content` | always |
 | `git_status`, `git_diff`, `git_log` | in a git repo (or with `-w`) |
-| `write_file`, `edit_file`, `git_commit`, `git_branch` | with `-w` |
+| `write_file`, `edit_file`, `move_file`, `delete_file`, `git_commit`, `git_branch` | with `-w` |
 | `go_build`, `go_test` | with `-w`, if the folder has a `go.mod` |
 | `pytest` | with `-w`, in a Python project |
+| `js_test` | with `-w`, if `package.json` has a `test` script |
 
-It can't write inside `.git/` or `.mcp/` (so it can't give itself more tools). `git_commit` and `git_branch` never push, `git_commit` won't commit `.` (the whole folder), and `git_branch` won't force-delete unmerged branches. When enabled with `-w` in a Go or Python project, `go_build`, `go_test` and `pytest` run the project's own build and test code. Every app runs the same server, so they get the same tools.
+It can't write inside `.git/` or `.mcp/` (so it can't give itself more tools). `git_commit` and `git_branch` never push, `git_commit` won't commit `.` (the whole folder), and `git_branch` won't force-delete unmerged branches. `move_file` never overwrites a file, and `delete_file` deletes one file at a time, for good: commit your work first. When enabled with `-w`, `go_build`, `go_test`, `pytest` and `js_test` run the project's own build and test code, with your user's rights. Since the AI can also edit that code, only use `-w` in projects where that is fine. Every app runs the same server, so they get the same tools.
 
 `mcp add` won't run in your home folder or the root of a drive, since the AI could then read everything there.
 
@@ -121,7 +122,8 @@ From WSL, `mcp` finds the Windows apps and starts the server through `wsl.exe`. 
 - **`mcp` is not recognized** (Windows): close the terminal and open a new one.
 - **No app found**: start the app once, then try again.
 - **The server doesn't start, or a tool fails**: look at the app's log for the server. In Claude Desktop: Settings → Developer → the server → **View logs** (on Windows the file is `%LOCALAPPDATA%\Claude\logs\mcp-server-<name>.log`). Lines from the server start with `mcp serve:`.
-- **`go_build` says `command not found: go`**: the apps start the server without your shell's `PATH`. `mcp` also looks in the usual places (`/usr/local/go/bin`, `~/go/bin`, `~/.local/bin`, …); if Go is elsewhere, link it into one of them, e.g. `sudo ln -s "$(which go)" /usr/local/bin/go`.
+- **`js_test`** runs the `test` script with npm, pnpm, yarn or bun, going by `packageManager` in `package.json` or the lock file. It never installs packages: run `npm install` (or the like) yourself first.
+- **A tool says `command not found`** (`go`, `npm`, …): the apps start the server without your shell's `PATH`. `mcp` also looks in the usual places (`/usr/local/go/bin`, `~/go/bin`, `~/.local/bin`, nvm, fnm, Volta, …); if the program is elsewhere, link it into one of them, e.g. `sudo ln -s "$(which go)" /usr/local/bin/go`.
 - **Install problems on Windows**: see [the Windows troubleshooting guide](docs/install-windows-troubleshooting.md). You can also give it to an AI assistant with a terminal.
 - **`mcp version` prints `MCP version …`**, or the installer warns that another `mcp` comes first on your `PATH`: that's the MCP Python SDK's `mcp` command. If you only installed it for `mcp` 0.2 or older, remove it with `python -m pip uninstall mcp`. Otherwise, reinstall this one under another name with `MCP_BIN_NAME=mcp-add` (see below).
 

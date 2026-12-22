@@ -30,10 +30,12 @@ add:
   (plus git_status, git_diff, git_log when the folder is a git repo).
   Running it again only adds tools. A server from an older mcp add (a Python
   .mcp/server.py) is switched to the built-in one.
-  -w, --write            Also add write_file, edit_file and git tools
-                         (git_status, git_diff, git_log, git_commit, git_branch),
-                         plus go_build and go_test when the folder has a go.mod,
-                         and pytest in Python projects
+  -w, --write            Also add write_file, edit_file, move_file, delete_file
+                         and git tools (git_status, git_diff, git_log,
+                         git_commit, git_branch), plus the ones that run the
+                         project's code: go_build and go_test when the folder
+                         has a go.mod, pytest in Python projects, and js_test
+                         when package.json has a test script
   --name string          Server name in the client (default: directory name)
   --client string        Where to add it, without asking (default: the
                          installed apps; asks when there are several):
