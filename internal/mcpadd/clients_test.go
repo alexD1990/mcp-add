@@ -37,9 +37,12 @@ func TestParseClients(t *testing.T) {
 		{"claude", "claude-desktop", false, false},
 		{"antigravity", "antigravity", false, false},
 		{"agy", "antigravity", false, false},
+		{"opencode", "opencode", false, false},
+		{"open-code", "opencode", false, false},
 		{"Claude, antigravity", "claude-desktop antigravity", false, false},
 		{"antigravity,claude,agy", "antigravity claude-desktop", false, false},
-		{"all", "claude-desktop antigravity", true, false},
+		{"opencode,claude", "opencode claude-desktop", false, false},
+		{"all", "claude-desktop antigravity opencode", true, false},
 		{"cursor", "", false, true},
 		{" , ", "", false, true},
 	}

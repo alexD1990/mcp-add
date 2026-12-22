@@ -30,18 +30,17 @@ func resolveDir(dir string) (string, error) {
 }
 
 // ourServers returns the entries made by mcp add / apm add, sorted by name.
-func ourServers(configPath string) ([]Entry, error) {
-	cfg, err := readConfig(configPath)
+func ourServers(c *Client, configPath string) ([]Entry, error) {
+	cfg, err := readClientConfig(c, configPath)
 	if err != nil {
 		return nil, err
 	}
-	raw, ok := cfg[rootKey]
-	if !ok || raw == nil {
-		return nil, nil
+	servers, err := c.serversIn(cfg, configPath)
+	if err != nil {
+		return nil, err
 	}
-	servers, ok := raw.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("'%s' in %s is not an object", rootKey, configPath)
+	if servers == nil {
+		return nil, nil
 	}
 	names := make([]string, 0, len(servers))
 	for n := range servers {
@@ -58,15 +57,15 @@ func ourServers(configPath string) ([]Entry, error) {
 }
 
 // removeEntries deletes the named servers from the config in one write.
-func removeEntries(configPath string, names []string) error {
+func removeEntries(c *Client, configPath string, names []string) error {
 	if len(names) == 0 {
 		return nil
 	}
-	cfg, err := readConfig(configPath)
+	cfg, err := readClientConfig(c, configPath)
 	if err != nil {
 		return err
 	}
-	servers, _ := cfg[rootKey].(map[string]any)
+	servers, _ := c.serversIn(cfg, configPath)
 	for _, n := range names {
 		delete(servers, n)
 	}
@@ -109,7 +108,7 @@ func otherUsers(targets []target, dir string) []string {
 		}
 	}
 	for _, t := range targets {
-		refs, err := ourServers(t.path)
+		refs, err := ourServers(t.c, t.path)
 		if err != nil {
 			continue
 		}
@@ -124,7 +123,7 @@ func otherUsers(targets []target, dir string) []string {
 		if inTargets(targets, t) {
 			continue
 		}
-		refs, err := ourServers(t.path)
+		refs, err := ourServers(t.c, t.path)
 		if err != nil {
 			continue
 		}
@@ -157,11 +156,11 @@ func Remove(opts Options, u *UI) error {
 	}
 	var finds []found
 	for _, t := range targets {
-		cfg, err := readConfig(t.path)
+		cfg, err := readClientConfig(t.c, t.path)
 		if err != nil {
 			return err
 		}
-		servers, _ := cfg[rootKey].(map[string]any)
+		servers, _ := t.c.serversIn(cfg, t.path)
 		var names []string
 		for name, raw := range servers {
 			e, ours := parseEntry(name, raw)
@@ -201,7 +200,7 @@ func Remove(opts Options, u *UI) error {
 	}
 
 	for _, f := range finds {
-		if err := removeEntries(f.t.path, f.names); err != nil {
+		if err := removeEntries(f.t.c, f.t.path, f.names); err != nil {
 			return err
 		}
 	}

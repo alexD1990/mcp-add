@@ -189,7 +189,7 @@ func Status(opts Options, u *UI) error {
 	old := map[string]string{} // folder → server name, for servers still on Python
 	localRegistered := false
 	for _, t := range targets {
-		refs, err := ourServers(t.path)
+		refs, err := ourServers(t.c, t.path)
 		if err != nil {
 			return err
 		}
@@ -297,7 +297,7 @@ func Status(opts Options, u *UI) error {
 		}
 		if u.Confirm("Cleanup?", false) {
 			for _, s := range sections {
-				if err := removeEntries(s.t.path, s.stale); err != nil {
+				if err := removeEntries(s.t.c, s.t.path, s.stale); err != nil {
 					return err
 				}
 				if len(s.stale) > 0 {
@@ -336,7 +336,7 @@ func Status(opts Options, u *UI) error {
 		if u.Confirm("Point them to "+exe+"?", false) {
 			for _, s := range sections {
 				for _, e := range s.moved {
-					if _, err := repointEntries(s.t.path, e.Dir, exe); err != nil {
+					if _, err := repointEntries(s.t.c, s.t.path, e.Dir, exe); err != nil {
 						return err
 					}
 					changed[s.t.c] = true
@@ -383,7 +383,7 @@ func Status(opts Options, u *UI) error {
 					return fmt.Errorf("%s: %w", d, err)
 				}
 				for _, t := range allTargets {
-					n, err := repointEntries(t.path, d, exe)
+					n, err := repointEntries(t.c, t.path, d, exe)
 					if err != nil {
 						return err
 					}
