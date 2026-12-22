@@ -142,6 +142,25 @@ var allTools = []*Tool{
 		call: editFile,
 	},
 	{
+		Name:        "move_file",
+		Description: "Move or rename one file. Parent directories are created. Fails if the destination exists.",
+		Group:       "write",
+		Params: []Param{
+			{Name: "from", Type: "string", Required: true, Description: "The file to move."},
+			{Name: "to", Type: "string", Required: true, Description: "Its new path, including the file name."},
+		},
+		call: moveFile,
+	},
+	{
+		Name:        "delete_file",
+		Description: "Permanently delete one file. A file that is not committed to git can't be recovered.",
+		Group:       "write",
+		Params: []Param{
+			{Name: "path", Type: "string", Required: true},
+		},
+		call: deleteFile,
+	},
+	{
 		Name:        "git_status",
 		Description: "Show git status (short format with branch).",
 		Group:       "git_read",
@@ -233,7 +252,7 @@ func GroupTools(group string) []string {
 }
 
 // legacyTools are the built-in tools that the old Python server.py generator
-// could emit. Newer tools like pytest and standalone git_branch are excluded
+// could emit. Newer tools like pytest, move_file and git_branch are excluded
 // so user-defined tools with those names in a legacy server.py are kept as
 // custom tools.
 var legacyTools = map[string]bool{
@@ -275,9 +294,16 @@ func CompleteGroups(names []string) (groups, rest []string) {
 			continue
 		}
 		req := GroupTools(g)
-		if g == "git" {
+		covered := req
+		switch g {
+		case "git":
 			// Accept the 4-tool v0.2 server.py git set (before git_branch existed).
 			req = []string{"git_status", "git_diff", "git_log", "git_commit"}
+		case "write":
+			// server.py never had move_file or delete_file: they aren't missed
+			// when they aren't there, and are the user's own when they are.
+			req = []string{"write_file", "edit_file"}
+			covered = req
 		}
 		all := true
 		for _, n := range req {
@@ -285,7 +311,7 @@ func CompleteGroups(names []string) (groups, rest []string) {
 		}
 		if all {
 			matched[g] = true
-			for _, n := range GroupTools(g) {
+			for _, n := range covered {
 				if have[n] {
 					inGroup[n] = true
 				}

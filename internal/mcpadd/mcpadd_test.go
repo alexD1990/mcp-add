@@ -52,6 +52,14 @@ func serversIn(t *testing.T, path string) map[string]any {
 	return s
 }
 
+// legacyGroupTools are the tools a server.py from mcp 0.2 had in group.
+func legacyGroupTools(group string) []string {
+	if group == "write" {
+		return []string{"write_file", "edit_file"}
+	}
+	return mcpserver.GroupTools(group)
+}
+
 // legacyPy is a .mcp/server.py like older versions of mcp add wrote, with
 // the tools of groups and any extra tools (only the parts mcp reads).
 func legacyPy(groups []string, extra ...string) string {
@@ -59,7 +67,7 @@ func legacyPy(groups []string, extra ...string) string {
 	b.WriteString("from mcp.server.fastmcp import FastMCP\n\nmcp = FastMCP(\"x\")\n")
 	var tools []string
 	for _, g := range groups {
-		tools = append(tools, mcpserver.GroupTools(g)...)
+		tools = append(tools, legacyGroupTools(g)...)
 	}
 	for _, tool := range append(tools, extra...) {
 		fmt.Fprintf(&b, "\n\n@mcp.tool()\ndef %s() -> str:\n    return ''\n", tool)
@@ -755,7 +763,7 @@ func TestHasPythonProjectStrictDetection(t *testing.T) {
 }
 
 func TestAddKeepsPythonServerWithCustomPytest(t *testing.T) {
-	for _, customTool := range []string{"pytest", "git_branch"} {
+	for _, customTool := range []string{"pytest", "git_branch", "delete_file"} {
 		t.Run(customTool, func(t *testing.T) {
 			f := newAddFixture(t)
 			mkdir(t, filepath.Join(f.repo, ".mcp"))

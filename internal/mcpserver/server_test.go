@@ -265,7 +265,7 @@ func TestToolsList(t *testing.T) {
 		{[]string{"read"}, []string{"read_file", "list_directory", "search_content"}},
 		{[]string{"read", "git_read"}, []string{"read_file", "list_directory", "search_content", "git_status", "git_diff", "git_log"}},
 		{[]string{"git_read", "git"}, []string{"git_status", "git_diff", "git_log", "git_commit", "git_branch"}},
-		{allGroups, []string{"read_file", "list_directory", "search_content", "write_file", "edit_file",
+		{allGroups, []string{"read_file", "list_directory", "search_content", "write_file", "edit_file", "move_file", "delete_file",
 			"git_status", "git_diff", "git_log", "git_commit", "git_branch", "go_build", "go_test", "pytest"}},
 		{nil, []string{}},
 	} {

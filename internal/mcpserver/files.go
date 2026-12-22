@@ -871,3 +871,120 @@ func editFile(_ context.Context, s *Server, args json.RawMessage) Result {
 	}
 	return textResult("Edited " + rel)
 }
+
+// regularFile returns the info of the file at rel, or what is wrong with it.
+// Symlinks are refused rather than followed, so what is moved or deleted is
+// always what the path names. arg is the path as the model gave it.
+func (s *Server) regularFile(rel, arg string) (fs.FileInfo, string) {
+	fi, err := s.root.Lstat(native(rel))
+	switch {
+	case escapes(err):
+		return nil, errOutside
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, "Error: file not found: " + arg
+	case err != nil:
+		return nil, "Error: " + err.Error()
+	case fi.IsDir():
+		return nil, "Error: is a directory: " + arg
+	case !fi.Mode().IsRegular():
+		return nil, "Error: not a regular file: " + arg
+	}
+	return fi, ""
+}
+
+func moveFile(_ context.Context, s *Server, args json.RawMessage) Result {
+	var a struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if msg := decodeArgs(args, &a, "from", "to"); msg != "" {
+		return errorf("%s", msg)
+	}
+	from, ok := cleanRel(a.From)
+	if !ok {
+		return errorf(errOutside)
+	}
+	to, ok := cleanRel(a.To)
+	if !ok {
+		return errorf(errOutside)
+	}
+	if from == to {
+		return errorf("Error: from and to are the same path: %s", a.From)
+	}
+	if strings.HasSuffix(a.To, "/") || strings.HasSuffix(a.To, `\`) {
+		return errorf("Error: to must include the file name, not just a folder: %s", a.To)
+	}
+	s.fsMu.Lock()
+	defer s.fsMu.Unlock()
+
+	for _, rel := range []string{from, to} {
+		if msg := s.checkWrite(rel); msg != "" {
+			return errorf("%s", msg)
+		}
+	}
+	src, msg := s.regularFile(from, a.From)
+	if msg != "" {
+		return errorf("%s", msg)
+	}
+	dst, err := s.root.Lstat(native(to))
+	switch {
+	case err == nil:
+		// Where the file system ignores case, foo.ts "exists" when renaming
+		// Foo.ts to it, but it is the same file.
+		caseOnly := path.Dir(from) == path.Dir(to) && strings.EqualFold(from, to) && os.SameFile(src, dst)
+		if !caseOnly {
+			return errorf("Error: already exists: %s", a.To)
+		}
+	case escapes(err):
+		return errorf(errOutside)
+	case !errors.Is(err, fs.ErrNotExist):
+		return errorf("Error: %v", err)
+	}
+	if err := s.mkdirAll(path.Dir(to)); err != nil {
+		if escapes(err) {
+			return errorf(errOutside)
+		}
+		return errorf("Error: %v", err)
+	}
+	// As in writeFile: check again now that the parent folders exist.
+	if msg := s.checkWrite(to); msg != "" {
+		return errorf("%s", msg)
+	}
+	if err := s.root.Rename(native(from), native(to)); err != nil {
+		if escapes(err) {
+			return errorf(errOutside)
+		}
+		return errorf("Error: %v", err)
+	}
+	return textResult(fmt.Sprintf("Moved %s to %s", from, to))
+}
+
+func deleteFile(_ context.Context, s *Server, args json.RawMessage) Result {
+	var a struct {
+		Path string `json:"path"`
+	}
+	if msg := decodeArgs(args, &a, "path"); msg != "" {
+		return errorf("%s", msg)
+	}
+	rel, ok := cleanRel(a.Path)
+	if !ok {
+		return errorf(errOutside)
+	}
+	s.fsMu.Lock()
+	defer s.fsMu.Unlock()
+
+	if msg := s.checkWrite(rel); msg != "" {
+		return errorf("%s", msg)
+	}
+	// Remove would also take an empty folder, so the type is checked first.
+	if _, msg := s.regularFile(rel, a.Path); msg != "" {
+		return errorf("%s", msg)
+	}
+	if err := s.root.Remove(native(rel)); err != nil {
+		if escapes(err) {
+			return errorf(errOutside)
+		}
+		return errorf("Error: %v", err)
+	}
+	return textResult("Deleted " + rel)
+}
