@@ -109,7 +109,7 @@ Each change is asked for separately (`[y/N]`). Nothing changes unless you answer
 
 | App | Config file |
 |---|---|
-| Claude Desktop | Windows: `%APPDATA%\Claude\` or, for the Store version, `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\Claude\`<br>macOS: `~/Library/Application Support/Claude/` |
+| Claude Desktop | Windows, the first of these that is in use: `%LOCALAPPDATA%\Claude-Data\claude_…\`, `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\Claude\`, `%APPDATA%\Claude\`<br>macOS: `~/Library/Application Support/Claude/` |
 | Antigravity | `~/.gemini/config/mcp_config.json` (shared by Antigravity 2.0, IDE and CLI) |
 | OpenCode (v2) | `~/.config/opencode/opencode.json` (or `opencode.jsonc`) |
 
@@ -121,6 +121,7 @@ From WSL, `mcp` finds the Windows apps and starts the server through `wsl.exe`. 
 
 - **`mcp` is not recognized** (Windows): close the terminal and open a new one.
 - **No app found**: start the app once, then try again.
+- **The server doesn't show up in Claude Desktop on Windows**: Claude Desktop has moved its config, and an older one it no longer reads may still be there. `mcp status` says if your servers are in the older one. To see which file the app uses, open Settings → Developer → **Edit Config**; you can name it with `--client claude --config-path <file>`.
 - **The server doesn't start, or a tool fails**: look at the app's log for the server. In Claude Desktop: Settings → Developer → the server → **View logs** (on Windows the file is `%LOCALAPPDATA%\Claude\logs\mcp-server-<name>.log`). Lines from the server start with `mcp serve:`.
 - **`js_test`** runs the `test` script with npm, pnpm, yarn or bun, going by `packageManager` in `package.json` or the lock file. It never installs packages: run `npm install` (or the like) yourself first.
 - **A tool says `command not found`** (`go`, `npm`, …): the apps start the server without your shell's `PATH`. `mcp` also looks in the usual places (`/usr/local/go/bin`, `~/go/bin`, `~/.local/bin`, nvm, fnm, Volta, …); if the program is elsewhere, link it into one of them, e.g. `sudo ln -s "$(which go)" /usr/local/bin/go`.

@@ -30,6 +30,14 @@ All notable changes to `mcp` are listed here. The format follows
   projects you set up earlier.**
 - `mcp add -w` says when the AI can now change files and run the project's tests.
 
+### Fixed
+
+- Claude Desktop on Windows: when an older config is left behind in
+  `%APPDATA%\Claude`, `mcp` now uses the one that the packaged (MSIX) app reads,
+  in `%LOCALAPPDATA%\Claude-Data` or `%LOCALAPPDATA%\Packages`. Before, `mcp add`
+  reported success but the server never showed up. `mcp status` tells when
+  servers are still in the older config, and offers to remove them.
+
 ### Changed
 
 - Programs are looked for in more places when they aren't on the app's `PATH`:

@@ -3,6 +3,7 @@ package mcpadd
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -164,6 +165,52 @@ func statusEntry(e Entry) (row statusRow, stale, moved, old bool) {
 	return row, false, false, false
 }
 
+// leftBehind tells about our servers in a config that t's app doesn't read
+// (see Client.unusedConfigs) and that are missing from the one it does, and
+// offers to remove them. Reports whether there were any.
+func (u *UI) leftBehind(t target) (bool, error) {
+	unused := t.c.unusedConfigs(t.path)
+	if len(unused) == 0 {
+		return false, nil
+	}
+	used, err := ourServers(t.c, t.path)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	for _, path := range unused {
+		refs, err := ourServers(t.c, path)
+		if err != nil {
+			continue // not a file we could have written to
+		}
+		var names []string
+		for _, e := range refs {
+			registered := slices.ContainsFunc(used, func(o Entry) bool { return o.Dir == e.Dir && o.Name == e.Name })
+			if !registered {
+				names = append(names, e.Name)
+			}
+		}
+		if len(names) == 0 {
+			continue
+		}
+		found = true
+		u.Warnf("%s doesn't read this older config, so these servers don't show up in it:\n   %s", t.c.Name, path)
+		for _, n := range names {
+			u.Printf("  - %s\n", u.Bold(n))
+		}
+		u.Printf("  To use one, run mcp add in its folder with --client %s.\n", strings.TrimSuffix(t.c.ID, "-desktop"))
+		if u.Confirm("Remove them from the older config?", false) {
+			backup, err := removeEntries(t.c, path, names)
+			if err != nil {
+				return true, err
+			}
+			u.backupNote(t.c, backup)
+			u.Printf("%s Removed.\n", u.Green("✓"))
+		}
+	}
+	return found, nil
+}
+
 // Status lists the servers made by mcp add (and apm add) in each app,
 // flags those that are out of sync, and offers to clean up, to point
 // servers at this mcp when the one they start has moved, and to switch old
@@ -278,7 +325,18 @@ func Status(opts Options, u *UI) error {
 		nStale += len(s.stale)
 		nMoved += len(s.moved)
 	}
+	leftBehind := false
+	for _, s := range sections {
+		found, err := u.leftBehind(s.t)
+		if err != nil {
+			return err
+		}
+		leftBehind = leftBehind || found
+	}
 	if nStale == 0 && !orphan && nMoved == 0 && len(old) == 0 {
+		if leftBehind {
+			return nil
+		}
 		u.Printf("\n%s All in sync.\n", u.Green("✓"))
 		return nil
 	}
