@@ -787,3 +787,54 @@ func TestAddKeepsPythonServerWithCustomPytest(t *testing.T) {
 		})
 	}
 }
+
+func TestAddWriteDetectsJSProject(t *testing.T) {
+	f := newAddFixture(t)
+	writeFile(t, filepath.Join(f.repo, "package.json"), `{"scripts": {"test": "vitest"}}`)
+
+	// Never without -w.
+	out := f.add(t, "", Options{Client: "claude"})
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read"}) {
+		t.Errorf("without -w: groups = %v", g)
+	}
+	if strings.Contains(out, "The AI can now") {
+		t.Errorf("read-only output:\n%s", out)
+	}
+
+	out = f.add(t, "", Options{Client: "claude", Write: true})
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read", "write", "git", "js"}) {
+		t.Errorf("with -w: groups = %v", g)
+	}
+	for _, want := range []string{"(read + write + git + js)", "change files and run this project's tests"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestAddWriteWithBrokenPackageJSON(t *testing.T) {
+	f := newAddFixture(t)
+	writeFile(t, filepath.Join(f.repo, "package.json"), `{"scripts": `)
+	out := f.add(t, "", Options{Client: "claude", Write: true})
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read", "write", "git"}) {
+		t.Errorf("groups = %v", g)
+	}
+	if !strings.Contains(out, "The AI can now change files.\n") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestAccessNote(t *testing.T) {
+	for groups, want := range map[string]string{
+		"read":              "",
+		"read,git_read":     "",
+		"read,write,git":    "The AI can now change files.",
+		"read,write,go":     "The AI can now change files and run this project's tests.",
+		"read,python":       "The AI can now run this project's tests.",
+		"read,write,git,js": "The AI can now change files and run this project's tests.",
+	} {
+		if got := accessNote(strings.Split(groups, ",")); got != want {
+			t.Errorf("%s: %q, want %q", groups, got, want)
+		}
+	}
+}

@@ -56,43 +56,6 @@ func truncate(s string) string {
 	return s
 }
 
-// extraBinDirs are where go, git and friends are usually installed. The
-// apps start the server without a login shell (wsl.exe -e, a desktop
-// launcher), so PATH may not have them.
-func extraBinDirs() []string {
-	home, _ := os.UserHomeDir()
-	dirs := []string{
-		"/usr/local/go/bin",
-		filepath.Join(home, "go", "bin"),
-		filepath.Join(home, ".local", "go", "bin"),
-		filepath.Join(home, ".local", "bin"),
-		filepath.Join(home, ".cargo", "bin"),
-		"/usr/local/bin",
-		"/opt/homebrew/bin",
-		"/usr/lib/go/bin",
-		"/snap/bin",
-	}
-	if m, _ := filepath.Glob(filepath.Join(home, "sdk", "go*", "bin")); len(m) > 0 {
-		dirs = append(dirs, m[len(m)-1])
-	}
-	return dirs
-}
-
-// lookPath returns name if it is on PATH, else the first executable name in
-// extraBinDirs, else name (and running it reports it missing).
-func lookPath(name string) string {
-	if _, err := exec.LookPath(name); err == nil || runtime.GOOS == "windows" || strings.ContainsRune(name, '/') {
-		return name
-	}
-	for _, d := range extraBinDirs() {
-		p := filepath.Join(d, name)
-		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
-			return p
-		}
-	}
-	return name
-}
-
 // acquireRun reserves a command execution slot and creates a timeout context.
 // Callers that hold fsMu or gitMu must call acquireRun before acquiring those
 // locks so queued commands cannot block file tools.

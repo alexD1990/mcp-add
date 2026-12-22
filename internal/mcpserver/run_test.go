@@ -652,6 +652,7 @@ func TestDescriptionsMatchPython(t *testing.T) {
 		"go_build":       "Run 'go build ./...' in the repo.",
 		"go_test":        "Run 'go test ./...' in the repo.",
 		"pytest":         "Run pytest in the repo (uses project .venv/venv automatically if present).",
+		"js_test":        "Run the test script in package.json (with npm, pnpm, yarn or bun, whichever the project uses).",
 	}
 	for _, tool := range allTools {
 		if want[tool.Name] != tool.Description {

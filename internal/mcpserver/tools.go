@@ -73,7 +73,7 @@ func (t *Tool) schema() map[string]any {
 }
 
 // Groups are the tool groups, in the order they are shown.
-var Groups = []string{"read", "git_read", "write", "git", "go", "python"}
+var Groups = []string{"read", "git_read", "write", "git", "go", "python", "js"}
 
 // allTools is every built-in tool, in the order the apps see them. The
 // descriptions are the ones the Python server had, so models behave the same.
@@ -234,6 +234,12 @@ var allTools = []*Tool{
 		},
 		call: runPytest,
 	},
+	{
+		Name:        "js_test",
+		Description: "Run the test script in package.json (with npm, pnpm, yarn or bun, whichever the project uses).",
+		Group:       "js",
+		call:        runJSTest,
+	},
 }
 
 func toolInGroup(t *Tool, group string) bool {
@@ -285,8 +291,8 @@ func CompleteGroups(names []string) (groups, rest []string) {
 	}
 	matched := map[string]bool{}
 	inGroup := map[string]bool{}
-	// Only evaluate legacy-compatible groups (never "python", which server.py
-	// never generated). Evaluate "git" before "git_read" since "git" is a
+	// Only evaluate legacy-compatible groups (never "python" or "js", which
+	// server.py never generated). Evaluate "git" before "git_read" since "git" is a
 	// superset of "git_read".
 	evalOrder := []string{"read", "write", "git", "git_read", "go"}
 	for _, g := range evalOrder {

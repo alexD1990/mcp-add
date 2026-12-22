@@ -106,7 +106,7 @@ func writeLocal(dir, name string, groups []string) error {
 // ── groups ───────────────────────────────────────────────────────────────────
 
 // sortGroups puts groups in the usual order (read, git_read, write, git, go,
-// python) without duplicates, normalizing away git_read when git is also
+// python, js) without duplicates, normalizing away git_read when git is also
 // present. Unknown groups go last.
 func sortGroups(groups []string) []string {
 	hasGit := slices.Contains(groups, "git")
