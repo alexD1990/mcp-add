@@ -37,6 +37,7 @@ powershell -c "irm https://raw.githubusercontent.com/alexD1990/mcp-add/main/inst
 
    If you use more than one app, `mcp add` asks which one(s) to use. Press Enter for all of them.
 3. Restart the app. Your project shows up as an MCP server named after the folder.
+   For OpenCode, run `opencode service restart`: closing it leaves the old server running in the background.
 
 That's it. Run `mcp status` to see your servers, and `mcp remove` in the folder to take one away.
 
@@ -115,7 +116,7 @@ Each change is asked for separately (`[y/N]`). Nothing changes unless you answer
    }
    ```
 3. `mcp custom` again checks the file, shows what each tool runs and asks you to approve them.
-4. Restart the app.
+4. Restart the app (OpenCode: `opencode service restart`).
 
 | Field | |
 |---|---|
@@ -160,6 +161,7 @@ From WSL, `mcp` finds the Windows apps and starts the server through `wsl.exe`. 
 - **`mcp` is not recognized** (Windows): close the terminal and open a new one.
 - **No app found**: start the app once, then try again.
 - **The server doesn't show up in Claude Desktop on Windows**: Claude Desktop has moved its config, and an older one it no longer reads may still be there. `mcp status` says if your servers are in the older one. To see which file the app uses, open Settings → Developer → **Edit Config**; you can name it with `--client claude --config-path <file>`.
+- **OpenCode doesn't show new tools**: it keeps servers running in a background service, also after you close it. Run `opencode service restart`. This stops what OpenCode is doing in other windows.
 - **The server doesn't start, or a tool fails**: look at the app's log for the server. In Claude Desktop: Settings → Developer → the server → **View logs** (on Windows the file is `%LOCALAPPDATA%\Claude\logs\mcp-server-<name>.log`). Lines from the server start with `mcp serve:`.
 - **`js_test`** runs the `test` script with npm, pnpm, yarn or bun, going by `packageManager` in `package.json` or the lock file. It never installs packages: run `npm install` (or the like) yourself first.
 - **A tool says `command not found`** (`go`, `npm`, …): the apps start the server without your shell's `PATH`. `mcp` also looks in the usual places (`/usr/local/go/bin`, `~/go/bin`, `~/.local/bin`, nvm, fnm, Volta, …); if the program is elsewhere, link it into one of them, e.g. `sudo ln -s "$(which go)" /usr/local/bin/go`.
@@ -186,7 +188,7 @@ $env:MCP_BIN_NAME = "mcp-add"; irm https://raw.githubusercontent.com/alexD1990/m
 
 Or download from the [releases page](https://github.com/alexD1990/mcp-add/releases), or `go install github.com/alexD1990/mcp-add/cmd/mcp@latest`.
 
-**Updating:** run the install command again. The apps keep using the old `mcp` until you restart them. On Windows the installer moves a running `mcp.exe` aside to replace it.
+**Updating:** run the install command again. The apps keep using the old `mcp` until you restart them (OpenCode: `opencode service restart`). On Windows the installer moves a running `mcp.exe` aside to replace it.
 
 **Uninstall:** run `mcp remove` in your projects, then delete `~/.local/bin/mcp`, or on Windows the folder `%LOCALAPPDATA%\Programs\mcp-add`.
 

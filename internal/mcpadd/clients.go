@@ -128,7 +128,9 @@ var (
 		ID:       "opencode",
 		Name:     "OpenCode",
 		FileName: "opencode.json",
-		Reload:   "Restart OpenCode",
+		// Closing OpenCode v2 leaves its background service running, and with
+		// it the server as it was.
+		Reload: "Restart OpenCode with `opencode service restart`",
 		files: []string{
 			filepath.Join(".config", "opencode", "opencode.json"),
 			filepath.Join(".config", "opencode", "opencode.jsonc"),
