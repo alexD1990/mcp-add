@@ -104,15 +104,17 @@ Each change is asked for separately (`[y/N]`). Nothing changes unless you answer
     "env": { "MCP_ADD": "1" }
   }
   ```
-  `MCP_ADD` marks the entries that `mcp status` and `mcp remove` manage. In OpenCode's config the entry lives under `mcp.servers` with the executable and its arguments in one `command` array and `MCP_ADD` under `environment`. Everything else in those files is left alone, also fields the app adds to the entry. OpenCode's JSONC comments and trailing commas are accepted when reading; writing the file saves it as JSON.
+  `MCP_ADD` marks the entries that `mcp status` and `mcp remove` manage. In OpenCode's config the entry lives under `mcp.servers` with the executable and its arguments in one `command` array and `MCP_ADD` under `environment`. Everything else in those files is left alone, also fields the app adds to the entry. OpenCode's config may have comments and trailing commas, but `mcp` writes it back as plain JSON. If the file has comments, the original is saved next to it first, as `opencode.jsonc.bak` (or `.bak.2`, `.bak.3`, …; older copies are never overwritten).
 
 | App | Config file |
 |---|---|
 | Claude Desktop | Windows: `%APPDATA%\Claude\` or, for the Store version, `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\Claude\`<br>macOS: `~/Library/Application Support/Claude/` |
 | Antigravity | `~/.gemini/config/mcp_config.json` (shared by Antigravity 2.0, IDE and CLI) |
-| OpenCode | `~/.config/opencode/opencode.json` (or `opencode.jsonc`) |
+| OpenCode (v2) | `~/.config/opencode/opencode.json` (or `opencode.jsonc`) |
 
-From WSL, `mcp` finds the Windows apps and starts the server through `wsl.exe`.
+OpenCode v2 is required: v1 keeps its servers in another place in the config.
+
+From WSL, `mcp` finds the Windows apps and starts the server through `wsl.exe`. OpenCode is different, since it often runs in the terminal: if it is installed in WSL, that one is used, even when Windows has it too. To pick the one on Windows, run `mcp add --client opencode --config-path /mnt/c/Users/<you>/.config/opencode/opencode.json`.
 
 ### Troubleshooting
 

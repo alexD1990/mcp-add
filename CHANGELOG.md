@@ -11,7 +11,14 @@ All notable changes to `mcp` are listed here. The format follows
 - OpenCode support: `mcp add`, `mcp status` and `mcp remove` manage servers in
   `~/.config/opencode/opencode.json` (or `.jsonc`, including comments and
   trailing commas) under `mcp.servers`. Use `--client opencode` to pick it
-  explicitly; it is detected and offered like the other clients.
+  explicitly; it is detected and offered like the other clients. Requires
+  OpenCode v2.
+- OpenCode's config is written back as plain JSON. When it has comments, the
+  original is first saved next to it as `opencode.jsonc.bak` (never overwriting
+  an older copy), and `mcp` says where. If the copy can't be made, the config is
+  left unchanged.
+- Inside WSL, an OpenCode installed in WSL is preferred to one on Windows.
+  Claude Desktop and Antigravity are still looked for on Windows first.
 
 ## [0.4.0] - 2026-12-19
 

@@ -201,10 +201,11 @@ func Run(opts Options, u *UI) error {
 			if inTargets(targets, t) {
 				continue
 			}
-			n, err := repointEntries(t.c, t.path, dir, exe)
+			n, backup, err := repointEntries(t.c, t.path, dir, exe)
 			if err != nil {
 				return err
 			}
+			u.backupNote(t.c, backup)
 			if n > 0 {
 				alsoUpdated = append(alsoUpdated, t.c.Name)
 			}
