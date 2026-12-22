@@ -28,6 +28,10 @@ All notable changes to `mcp` are listed here. The format follows
   `package.json` with the project's package manager (npm, pnpm, yarn or bun).
   `mcp add -w` adds it when there is such a script; **run `mcp add -w` again in
   projects you set up earlier.**
+- `mcp custom`: make your own commands into tools. It creates `.mcp/tools.json`,
+  checks it, shows what each tool runs and asks for approval. Custom tools are
+  off until you approve them, and again whenever the file changes. Existing
+  projects need no changes, and `.mcp/config.json` keeps its format.
 - `mcp add -w` says when the AI can now change files and run the project's tests.
 
 ### Fixed
