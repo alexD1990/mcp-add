@@ -85,7 +85,7 @@ func TestCustomFlow(t *testing.T) {
 		f.wantServed(t, "after no", "")
 	}
 
-	if out := f.custom(t, "y\n"); !strings.Contains(out, "Approved.") {
+	if out := f.custom(t, "y\n"); !strings.Contains(out, "Approved.") || !strings.Contains(out, "- Restart Claude Desktop\n") || strings.Contains(out, "OpenCode") {
 		t.Errorf("approving:\n%s", out)
 	}
 	f.wantServed(t, "approved", "lint")

@@ -126,7 +126,7 @@ func TestOpenCodeAdd(t *testing.T) {
 	if e.Kind != kindServe || e.Dir != f.repo || e.Command != f.exe {
 		t.Errorf("entry = %+v", e)
 	}
-	for _, want := range []string{"Adding to OpenCode (the only supported app found)", "Restart OpenCode", "Server:"} {
+	for _, want := range []string{"Adding to OpenCode (the only supported app found)", "Restart OpenCode with `opencode service restart`", "Server:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
 		}
