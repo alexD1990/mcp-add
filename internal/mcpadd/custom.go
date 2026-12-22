@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -358,7 +359,8 @@ func Custom(opts Options, u *UI) error {
 		return err
 	}
 	if ok {
-		u.Printf("\n%s Already approved. Restart your app if it doesn't show them yet.\n", u.Green("✓"))
+		u.Printf("\n%s Already approved. If an app doesn't show them yet:\n", u.Green("✓"))
+		u.reloadApps(dir)
 		return nil
 	}
 	u.Warnf("The AI will be able to run these commands whenever it wants, with your user's\n" +
@@ -371,9 +373,25 @@ func Custom(opts Options, u *UI) error {
 	if err := setApproval(dir, data); err != nil {
 		return err
 	}
-	u.Printf("\n%s Approved. Restart your app to load the tools.\n", u.Green("✓"))
+	u.Printf("\n%s Approved. To load the tools:\n", u.Green("✓"))
+	u.reloadApps(dir)
 	u.Printf("  %s\n", u.Dim("If .mcp/tools.json changes, they are off until you run mcp custom again."))
 	return nil
+}
+
+// reloadApps tells how to restart the apps that have dir's server.
+func (u *UI) reloadApps(dir string) {
+	found := false
+	for _, t := range detected(Clients) {
+		refs, err := ourServers(t.c, t.path)
+		if err == nil && slices.ContainsFunc(refs, func(e Entry) bool { return e.isForAnySide(dir) }) {
+			u.Printf("  - %s\n", t.c.Reload)
+			found = true
+		}
+	}
+	if !found {
+		u.Printf("  - Restart your app\n")
+	}
 }
 
 func createCustomFile(dir string) error {
