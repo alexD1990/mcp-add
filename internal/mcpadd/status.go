@@ -297,9 +297,11 @@ func Status(opts Options, u *UI) error {
 		}
 		if u.Confirm("Cleanup?", false) {
 			for _, s := range sections {
-				if err := removeEntries(s.t.c, s.t.path, s.stale); err != nil {
+				backup, err := removeEntries(s.t.c, s.t.path, s.stale)
+				if err != nil {
 					return err
 				}
+				u.backupNote(s.t.c, backup)
 				if len(s.stale) > 0 {
 					changed[s.t.c] = true
 				}
@@ -336,9 +338,11 @@ func Status(opts Options, u *UI) error {
 		if u.Confirm("Point them to "+exe+"?", false) {
 			for _, s := range sections {
 				for _, e := range s.moved {
-					if _, err := repointEntries(s.t.c, s.t.path, e.Dir, exe); err != nil {
+					_, backup, err := repointEntries(s.t.c, s.t.path, e.Dir, exe)
+					if err != nil {
 						return err
 					}
+					u.backupNote(s.t.c, backup)
 					changed[s.t.c] = true
 				}
 			}
@@ -383,10 +387,11 @@ func Status(opts Options, u *UI) error {
 					return fmt.Errorf("%s: %w", d, err)
 				}
 				for _, t := range allTargets {
-					n, err := repointEntries(t.c, t.path, d, exe)
+					n, backup, err := repointEntries(t.c, t.path, d, exe)
 					if err != nil {
 						return err
 					}
+					u.backupNote(t.c, backup)
 					if n > 0 {
 						changed[t.c] = true
 					}

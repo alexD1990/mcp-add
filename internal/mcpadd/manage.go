@@ -57,19 +57,21 @@ func ourServers(c *Client, configPath string) ([]Entry, error) {
 }
 
 // removeEntries deletes the named servers from the config in one write.
-func removeEntries(c *Client, configPath string, names []string) error {
+// Returns where the original config was saved, if it was (see
+// writeClientConfig).
+func removeEntries(c *Client, configPath string, names []string) (backup string, err error) {
 	if len(names) == 0 {
-		return nil
+		return "", nil
 	}
 	cfg, err := readClientConfig(c, configPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 	servers, _ := c.serversIn(cfg, configPath)
 	for _, n := range names {
 		delete(servers, n)
 	}
-	return writeJSONAtomic(configPath, cfg)
+	return writeClientConfig(c, configPath, cfg)
 }
 
 // removeLocal deletes the files mcp add creates in dir/.mcp and then the
@@ -200,9 +202,11 @@ func Remove(opts Options, u *UI) error {
 	}
 
 	for _, f := range finds {
-		if err := removeEntries(f.t.c, f.t.path, f.names); err != nil {
+		backup, err := removeEntries(f.t.c, f.t.path, f.names)
+		if err != nil {
 			return err
 		}
+		u.backupNote(f.t.c, backup)
 	}
 	if local {
 		gone, err := removeLocal(dir)
