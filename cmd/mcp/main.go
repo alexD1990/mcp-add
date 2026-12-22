@@ -21,6 +21,7 @@ Usage:
   mcp add [flags] [dir]      Set up dir's MCP server and add it to the installed
                              apps (asks which when there are several)
   mcp remove [flags] [dir]   Remove dir's server from every client and delete dir/.mcp
+  mcp custom [dir]           Make your own commands into tools
   mcp status [flags] [dir]   List servers and their tools, offer to clean up
 
 dir defaults to the current directory.
@@ -45,7 +46,14 @@ add:
                            claude,antigravity    both
                            all                   every client that is installed
 
+custom:
+  Makes dir/.mcp/tools.json, where you list commands the AI may run (a linter,
+  dbt, ...). Run it again to check the file, see the commands and approve them.
+  They are off until you do, and again whenever the file changes. Needs a
+  folder that is set up with mcp add. There is no --yes for this.
+
 remove:
+  Keeps a .mcp/tools.json with your own tools in it.
   --name string          Also remove entries with this name
   --client string        Only these clients (default: every client found)
 
@@ -59,7 +67,7 @@ status:
   -v, --verbose          List every tool under each server
   --client string        Only these clients (default: every client found)
 
-Common flags:
+Common flags (add, remove, status):
   --config-path string   Path to the client's config file (normally found
                          automatically): claude_desktop_config.json,
                          ~/.gemini/config/mcp_config.json for Antigravity, or
@@ -84,6 +92,8 @@ func run(args []string) int {
 	switch args[0] {
 	case "add":
 		return runCmd("add", args[1:], mcpadd.Run)
+	case "custom":
+		return runCmd("custom", args[1:], mcpadd.Custom)
 	case "remove", "rm":
 		return runCmd("remove", args[1:], mcpadd.Remove)
 	case "status":
@@ -108,10 +118,12 @@ func runCmd(cmd string, args []string, fn func(mcpadd.Options, *mcpadd.UI) error
 	fs.SetOutput(io.Discard)
 	var opts mcpadd.Options
 	var yes bool
-	fs.StringVar(&opts.ConfigPath, "config-path", "", "")
-	fs.StringVar(&opts.Client, "client", "", "")
-	fs.BoolVar(&yes, "yes", false, "")
-	fs.BoolVar(&yes, "y", false, "")
+	if cmd != "custom" {
+		fs.StringVar(&opts.ConfigPath, "config-path", "", "")
+		fs.StringVar(&opts.Client, "client", "", "")
+		fs.BoolVar(&yes, "yes", false, "")
+		fs.BoolVar(&yes, "y", false, "")
+	}
 	if cmd == "add" || cmd == "remove" {
 		fs.StringVar(&opts.Name, "name", "", "")
 	}

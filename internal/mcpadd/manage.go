@@ -75,7 +75,8 @@ func removeEntries(c *Client, configPath string, names []string) (backup string,
 }
 
 // removeLocal deletes the files mcp add creates in dir/.mcp and then the
-// folder itself if nothing else is in it. Reports whether .mcp/ is gone.
+// folder itself if nothing else is in it. The user's own tools in tools.json
+// are kept, but no longer approved. Reports whether .mcp/ is gone.
 func removeLocal(dir string) (bool, error) {
 	for _, f := range []string{localConfig(dir), localScript(dir), oldScript(dir)} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -85,6 +86,9 @@ func removeLocal(dir string) (bool, error) {
 	if err := os.RemoveAll(filepath.Join(mcpDir(dir), "__pycache__")); err != nil {
 		return false, err
 	}
+	if err := forgetCustom(dir); err != nil {
+		return false, err
+	}
 	if err := os.Remove(mcpDir(dir)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return true, nil
@@ -92,6 +96,13 @@ func removeLocal(dir string) (bool, error) {
 		return false, nil // not empty: leave the user's other files alone
 	}
 	return true, nil
+}
+
+// onlyCustom reports whether a tools.json that is kept is all there is in
+// dir/.mcp.
+func onlyCustom(dir string) bool {
+	entries, err := os.ReadDir(mcpDir(dir))
+	return err == nil && len(entries) == 1 && entries[0].Name() == filepath.Base(customFile(dir)) && keepsCustom(dir)
 }
 
 func slashDir(p string) string { return p + string(filepath.Separator) }
@@ -178,7 +189,7 @@ func Remove(opts Options, u *UI) error {
 	// Apps left out by --client that still run this folder's server keep
 	// it: then only the entries go, not .mcp/.
 	users := otherUsers(targets, dir)
-	local := dirExists(mcpDir(dir)) && len(users) == 0
+	local := dirExists(mcpDir(dir)) && len(users) == 0 && !onlyCustom(dir)
 
 	if len(finds) == 0 && !local {
 		u.Printf("Nothing to remove for %s\n", dir)
@@ -192,7 +203,7 @@ func Remove(opts Options, u *UI) error {
 		}
 	}
 	if local {
-		u.Printf("  - %s\n", slashDir(mcpDir(dir)))
+		u.Printf("  - %s\n", localRemoval(dir))
 	}
 	if len(users) > 0 {
 		u.Printf("  %s\n", u.Dim(".mcp/ is kept: "+strings.Join(users, " and ")+" still uses it."))
@@ -214,7 +225,11 @@ func Remove(opts Options, u *UI) error {
 			return err
 		}
 		if !gone {
-			u.Warnf(".mcp/ still has other files in it, so it was kept.")
+			u.keptNote(dir)
+		}
+	} else if len(users) == 0 && dirExists(mcpDir(dir)) {
+		if err := forgetCustom(dir); err != nil {
+			return err
 		}
 	}
 	u.Printf("\n%s Removed.\n", u.Green("✓"))

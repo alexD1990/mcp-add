@@ -237,6 +237,9 @@ func Run(opts Options, u *UI) error {
 			u.Printf("  Also updated %s, which ran the old server.py.\n", strings.Join(alsoUpdated, " and "))
 		}
 	}
+	if _, note := customStatus(dir); note != "" {
+		u.Printf("\n  This folder has a .mcp/tools.json with tools of its own. They are off until you\n  look at them and approve them with %s.\n", u.Bold("mcp custom"))
+	}
 	u.nextSteps(done, name)
 	return nil
 }
