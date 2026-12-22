@@ -352,44 +352,6 @@ func ensureGitTopLevel(ctx context.Context, s *Server) string {
 	return ""
 }
 
-// checkBranchProtectedPaths refuses branch switches that would touch protected
-// paths (.mcp/, .git/) tracked in the current index or in targetRef.
-// Must be called with runSem and gitMu held.
-func checkBranchProtectedPaths(ctx context.Context, s *Server, targetRef string) string {
-	res := s.runLocked(ctx, gitTimeout, nil, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "ls-files")
-	if res.IsError {
-		return res.Text
-	}
-	if !strings.HasPrefix(res.Text, "exit code") && res.Text != "ok" {
-		for _, line := range strings.Split(res.Text, "\n") {
-			p := strings.TrimSpace(line)
-			if p == "" {
-				continue
-			}
-			if blockedParts(strings.Split(filepath.ToSlash(p), "/")) != "" {
-				return fmt.Sprintf("Error: refusing branch switch because tracked path %s is protected", p)
-			}
-		}
-	}
-
-	res = s.runLocked(ctx, gitTimeout, nil, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", targetRef)
-	if res.IsError {
-		return res.Text
-	}
-	if !strings.HasPrefix(res.Text, "exit code") && res.Text != "ok" {
-		for _, line := range strings.Split(res.Text, "\n") {
-			p := strings.TrimSpace(line)
-			if p == "" {
-				continue
-			}
-			if blockedParts(strings.Split(filepath.ToSlash(p), "/")) != "" {
-				return fmt.Sprintf("Error: refusing branch switch because target %s tracks protected path %s", targetRef, p)
-			}
-		}
-	}
-	return ""
-}
-
 func gitBranch(ctx context.Context, s *Server, args json.RawMessage) Result {
 	a := struct {
 		Action string `json:"action"`
@@ -442,10 +404,11 @@ func gitBranch(ctx context.Context, s *Server, args json.RawMessage) Result {
 		if msg := ensureGitTopLevel(ctx, s); msg != "" {
 			return errorf("%s", msg)
 		}
-		if msg := checkBranchProtectedPaths(ctx, s, a.Name); msg != "" {
+		target, msg := switchArgs(ctx, s, a.Name)
+		if msg != "" {
 			return errorf("%s", msg)
 		}
-		return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "switch", a.Name)
+		return s.runLocked(ctx, gitTimeout, nil, append([]string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "switch"}, target...)...)
 	case "create":
 		if a.Name == "" {
 			return errorf("Error: missing argument: name")
@@ -471,10 +434,11 @@ func gitBranch(ctx context.Context, s *Server, args json.RawMessage) Result {
 			return errorf("%s", msg)
 		}
 		if a.From != "" {
-			if msg := checkBranchProtectedPaths(ctx, s, a.From); msg != "" {
+			start, msg := startPoint(ctx, s, a.From)
+			if msg != "" {
 				return errorf("%s", msg)
 			}
-			return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "switch", "-c", a.Name, a.From)
+			return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "switch", "-c", a.Name, start)
 		}
 		return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "switch", "-c", a.Name)
 	case "delete":

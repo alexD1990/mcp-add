@@ -37,6 +37,10 @@ All notable changes to `mcp` are listed here. The format follows
   in `%LOCALAPPDATA%\Claude-Data` or `%LOCALAPPDATA%\Packages`. Before, `mcp add`
   reported success but the server never showed up. `mcp status` tells when
   servers are still in the older config, and offers to remove them.
+- `git_branch` could switch to a branch with files in `.mcp/`, which it is meant
+  to refuse, when the branch was only on a remote, shared its name with a tag,
+  was given as `a...b` in `from`, or had a very long file list. It now checks
+  every file of exactly the commit it switches to, and refuses when it can't.
 - Long output from `go_build`, `go_test`, `pytest` and `js_test` lost its end,
   where the failures and totals are. Now the middle is left out instead, with a
   note that says how much.
