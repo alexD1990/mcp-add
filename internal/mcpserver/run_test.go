@@ -792,7 +792,7 @@ func TestRunCapsHugeOutput(t *testing.T) {
 
 	r := s.run(context.Background(), time.Minute, []string{"GO_WANT_HELPER_PROCESS=1"},
 		os.Args[0], "-test.run=^TestHelperProcess$", "--", "flood")
-	if r.IsError || !strings.HasSuffix(r.Text, "\n... (truncated)") {
+	if r.IsError || !strings.Contains(r.Text, "characters left out here") || len(r.Text) > 4096 {
 		t.Fatalf("expected truncated output, got isErr=%v len=%d text=%q", r.IsError, len(r.Text), r.Text)
 	}
 }
