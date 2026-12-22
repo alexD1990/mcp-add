@@ -44,6 +44,37 @@ func stringArgs(m map[string]any) []string {
 	return args
 }
 
+// commandLine returns the program, arguments and environment of an entry in
+// either the classic {command, args, env} form or OpenCode's
+// {type, command: [...], environment} form.
+func commandLine(entry any) (cmd string, args []string, env map[string]any, ok bool) {
+	m, ok := entry.(map[string]any)
+	if !ok {
+		return "", nil, nil, false
+	}
+	switch c := m["command"].(type) {
+	case string:
+		args = stringArgs(m)
+		env, _ = m["env"].(map[string]any)
+		return c, args, env, true
+	case []any:
+		parts := make([]string, 0, len(c))
+		for _, a := range c {
+			s, ok := a.(string)
+			if !ok {
+				return "", nil, nil, false
+			}
+			parts = append(parts, s)
+		}
+		if len(parts) == 0 {
+			return "", nil, nil, false
+		}
+		env, _ = m["environment"].(map[string]any)
+		return parts[0], parts[1:], env, true
+	}
+	return "", nil, nil, false
+}
+
 func isWSLCommand(cmd string) bool {
 	base := strings.ToLower(filepath.Base(strings.ReplaceAll(cmd, `\`, "/")))
 	return base == "wsl.exe" || base == "wsl"
@@ -53,16 +84,15 @@ func isWSLCommand(cmd string) bool {
 //
 //	{"command": "/path/mcp", "args": ["serve", "/repo"], "env": {"MCP_ADD": "1"}}
 //	{"command": "wsl.exe", "args": ["-d", "Ubuntu", "-e", "/path/mcp", "serve", "/repo"], "env": {"MCP_ADD": "1"}}
+//	{"type": "local", "command": ["/path/mcp", "serve", "/repo"], "environment": {"MCP_ADD": "1"}}
 //	{"command": "/usr/bin/python3", "args": ["/repo/.mcp/server.py"]}
 //	{"command": "wsl.exe", "args": [..., "-e", "/usr/bin/python3", "/repo/.mcp/server.py"]}
 //	{"command": "wsl.exe", "args": [..., "bash", "-lc", "/usr/bin/python3 \"/repo/.mcp/server.py\""]}
 func parseEntry(name string, entry any) (Entry, bool) {
-	m, ok := entry.(map[string]any)
+	cmd, args, env, ok := commandLine(entry)
 	if !ok {
 		return Entry{}, false
 	}
-	cmd, _ := m["command"].(string)
-	args := stringArgs(m)
 	e := Entry{Name: name, WSL: isWSLCommand(cmd)}
 	if e.WSL {
 		for i := 0; i+1 < len(args); i++ {
@@ -72,7 +102,7 @@ func parseEntry(name string, entry any) (Entry, bool) {
 		}
 	}
 
-	if env, _ := m["env"].(map[string]any); env != nil && env[markerEnv] == "1" {
+	if env != nil && env[markerEnv] == "1" {
 		// ... "serve", "<dir>" at the end; the program is the arg before
 		// "serve" for wsl.exe, else the command.
 		if n := len(args); n >= 2 && args[n-2] == "serve" {
@@ -177,7 +207,15 @@ func ScriptPath(entry any) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	args, ok := m["args"].([]any)
+	var args []any
+	switch c := m["command"].(type) {
+	case string:
+		args, ok = m["args"].([]any)
+	case []any:
+		args, ok = c, true
+	default:
+		ok = false
+	}
 	if !ok || len(args) == 0 {
 		return "", false
 	}
@@ -198,45 +236,96 @@ func ScriptPath(entry any) (string, bool) {
 	return s, true
 }
 
-// serveEntry is the entry that starts `mcp serve dir`. Inside WSL, with a
-// config on the Windows side, the app must start it through wsl.exe.
-func serveEntry(exe, dir, configPath string) map[string]any {
-	env := map[string]any{markerEnv: "1"}
+// makeEntry builds one server entry in c's config format.
+func (c *Client) makeEntry(command string, args []string, env map[string]any) map[string]any {
+	if c != nil && c.style == styleOpenCode {
+		cmd := make([]any, 0, 1+len(args))
+		cmd = append(cmd, command)
+		for _, a := range args {
+			cmd = append(cmd, a)
+		}
+		e := map[string]any{"type": "local", "command": cmd}
+		if len(env) > 0 {
+			e["environment"] = env
+		}
+		return e
+	}
+	outArgs := make([]any, len(args))
+	for i, a := range args {
+		outArgs[i] = a
+	}
+	e := map[string]any{"command": command, "args": outArgs}
+	if len(env) > 0 {
+		e["env"] = env
+	}
+	return e
+}
+
+// serveInvocation is the program and arguments that run `mcp serve dir`.
+// Inside WSL, with a config on the Windows side, it goes through wsl.exe.
+func serveInvocation(exe, dir, configPath string) (string, []string) {
 	if IsWSL() && isWSLMountPath(configPath) {
-		args := []any{}
+		args := []string{}
 		if d := WSLDistro(); d != "" {
 			args = append(args, "-d", d)
 		}
 		args = append(args, "-e", exe, "serve", dir)
-		return map[string]any{
-			"command": "wsl.exe",
-			"args":    args,
-			"env":     env,
-		}
+		return "wsl.exe", args
 	}
-	return map[string]any{"command": exe, "args": []any{"serve", dir}, "env": env}
+	return exe, []string{"serve", dir}
 }
 
-// legacyEntry is the entry for a .mcp/server.py that stays on Python (one
-// with tools of its own).
-func legacyEntry(python, serverPy, configPath string) map[string]any {
+// serveEntry is the classic entry that starts `mcp serve dir`.
+func serveEntry(exe, dir, configPath string) map[string]any {
+	cmd, args := serveInvocation(exe, dir, configPath)
+	return (&Client{}).makeEntry(cmd, args, map[string]any{markerEnv: "1"})
+}
+
+// serveEntryFor is serveEntry in c's entry format.
+func serveEntryFor(c *Client, exe, dir, configPath string) map[string]any {
+	cmd, args := serveInvocation(exe, dir, configPath)
+	return c.makeEntry(cmd, args, map[string]any{markerEnv: "1"})
+}
+
+// legacyInvocation is the program and arguments for a .mcp/server.py kept on
+// Python.
+func legacyInvocation(python, serverPy, configPath string) (string, []string) {
 	if IsWSL() && isWSLMountPath(configPath) {
-		args := []any{}
+		args := []string{}
 		if d := WSLDistro(); d != "" {
 			args = append(args, "-d", d)
 		}
 		args = append(args, "-e", python, serverPy)
-		return map[string]any{
-			"command": "wsl.exe",
-			"args":    args,
-		}
+		return "wsl.exe", args
 	}
-	return map[string]any{"command": python, "args": []any{serverPy}}
+	return python, []string{serverPy}
 }
 
-// mergeEntry updates our existing entry old with command, args and env from
+// legacyEntry is the classic entry for a .mcp/server.py that stays on Python
+// (one with tools of its own).
+func legacyEntry(python, serverPy, configPath string) map[string]any {
+	cmd, args := legacyInvocation(python, serverPy, configPath)
+	return (&Client{}).makeEntry(cmd, args, nil)
+}
+
+// legacyEntryFor is legacyEntry in c's entry format.
+func legacyEntryFor(c *Client, python, serverPy, configPath string) map[string]any {
+	cmd, args := legacyInvocation(python, serverPy, configPath)
+	return c.makeEntry(cmd, args, nil)
+}
+
+// isOpenCodeEntry reports whether e is in OpenCode's entry shape.
+func isOpenCodeEntry(e map[string]any) bool {
+	if t, _ := e["type"].(string); t != "local" {
+		return false
+	}
+	_, ok := e["command"].([]any)
+	return ok
+}
+
+// mergeEntry updates our existing entry old with the command and env from
 // next, and keeps every other field the app or the user put there (such as
-// Antigravity's "disabled": true) and any other env variables.
+// "disabled": true) and any other env variables. It handles both entry shapes.
 func mergeEntry(old any, next map[string]any) map[string]any {
 	out := map[string]any{}
 	if m, ok := old.(map[string]any); ok {
@@ -244,6 +333,33 @@ func mergeEntry(old any, next map[string]any) map[string]any {
 			out[k] = v
 		}
 	}
+	if isOpenCodeEntry(next) {
+		// OpenCode keeps the executable and arguments in "command" and
+		// environment variables in "environment".
+		delete(out, "args")
+		delete(out, "env")
+		out["type"] = next["type"]
+		out["command"] = next["command"]
+		env := map[string]any{}
+		if m, ok := out["environment"].(map[string]any); ok {
+			for k, v := range m {
+				env[k] = v
+			}
+		}
+		delete(env, markerEnv) // a legacy entry never has it; next decides
+		if m, ok := next["environment"].(map[string]any); ok {
+			for k, v := range m {
+				env[k] = v
+			}
+		}
+		if len(env) > 0 {
+			out["environment"] = env
+		} else {
+			delete(out, "environment")
+		}
+		return out
+	}
+
 	out["command"] = next["command"]
 	out["args"] = next["args"]
 	env := map[string]any{}

@@ -3,9 +3,12 @@ package mcpadd
 import (
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/alexD1990/mcp-add/internal/mcpserver"
 )
 
 // padRight pads s with spaces to width w (counted in runes).
@@ -155,6 +158,11 @@ func statusEntry(e Entry) (row statusRow, stale, moved, old bool) {
 			return row, true, false, false
 		}
 		row.groups = groupTools(l.ServedGroups())
+		custom, note := customStatus(e.Dir)
+		if len(custom) > 0 {
+			row.groups = append(row.groups, ToolGroup{mcpserver.CustomGroup, custom})
+		}
+		row.note = note
 		row.mode = ServerMode(row.groups)
 		if e.Command != "" && !fileExists(e.Command) {
 			row.problem = "mcp not found at " + e.Command
@@ -162,6 +170,52 @@ func statusEntry(e Entry) (row statusRow, stale, moved, old bool) {
 		}
 	}
 	return row, false, false, false
+}
+
+// leftBehind tells about our servers in a config that t's app doesn't read
+// (see Client.unusedConfigs) and that are missing from the one it does, and
+// offers to remove them. Reports whether there were any.
+func (u *UI) leftBehind(t target) (bool, error) {
+	unused := t.c.unusedConfigs(t.path)
+	if len(unused) == 0 {
+		return false, nil
+	}
+	used, err := ourServers(t.c, t.path)
+	if err != nil {
+		return false, err
+	}
+	found := false
+	for _, path := range unused {
+		refs, err := ourServers(t.c, path)
+		if err != nil {
+			continue // not a file we could have written to
+		}
+		var names []string
+		for _, e := range refs {
+			registered := slices.ContainsFunc(used, func(o Entry) bool { return o.Dir == e.Dir && o.Name == e.Name })
+			if !registered {
+				names = append(names, e.Name)
+			}
+		}
+		if len(names) == 0 {
+			continue
+		}
+		found = true
+		u.Warnf("%s doesn't read this older config, so these servers don't show up in it:\n   %s", t.c.Name, path)
+		for _, n := range names {
+			u.Printf("  - %s\n", u.Bold(n))
+		}
+		u.Printf("  To use one, run mcp add in its folder with --client %s.\n", strings.TrimSuffix(t.c.ID, "-desktop"))
+		if u.Confirm("Remove them from the older config?", false) {
+			backup, err := removeEntries(t.c, path, names)
+			if err != nil {
+				return true, err
+			}
+			u.backupNote(t.c, backup)
+			u.Printf("%s Removed.\n", u.Green("✓"))
+		}
+	}
+	return found, nil
 }
 
 // Status lists the servers made by mcp add (and apm add) in each app,
@@ -189,7 +243,7 @@ func Status(opts Options, u *UI) error {
 	old := map[string]string{} // folder → server name, for servers still on Python
 	localRegistered := false
 	for _, t := range targets {
-		refs, err := ourServers(t.path)
+		refs, err := ourServers(t.c, t.path)
 		if err != nil {
 			return err
 		}
@@ -278,7 +332,18 @@ func Status(opts Options, u *UI) error {
 		nStale += len(s.stale)
 		nMoved += len(s.moved)
 	}
+	leftBehind := false
+	for _, s := range sections {
+		found, err := u.leftBehind(s.t)
+		if err != nil {
+			return err
+		}
+		leftBehind = leftBehind || found
+	}
 	if nStale == 0 && !orphan && nMoved == 0 && len(old) == 0 {
+		if leftBehind {
+			return nil
+		}
 		u.Printf("\n%s All in sync.\n", u.Green("✓"))
 		return nil
 	}
@@ -293,13 +358,15 @@ func Status(opts Options, u *UI) error {
 			}
 		}
 		if orphan {
-			u.Printf("  - %s\n", slashDir(mcpDir(dir)))
+			u.Printf("  - %s\n", localRemoval(dir))
 		}
 		if u.Confirm("Cleanup?", false) {
 			for _, s := range sections {
-				if err := removeEntries(s.t.path, s.stale); err != nil {
+				backup, err := removeEntries(s.t.c, s.t.path, s.stale)
+				if err != nil {
 					return err
 				}
+				u.backupNote(s.t.c, backup)
 				if len(s.stale) > 0 {
 					changed[s.t.c] = true
 				}
@@ -310,7 +377,7 @@ func Status(opts Options, u *UI) error {
 					return err
 				}
 				if !gone {
-					u.Warnf(".mcp/ still has other files in it, so it was kept.")
+					u.keptNote(dir)
 				}
 			}
 			u.Printf("%s Cleaned up.\n", u.Green("✓"))
@@ -336,9 +403,11 @@ func Status(opts Options, u *UI) error {
 		if u.Confirm("Point them to "+exe+"?", false) {
 			for _, s := range sections {
 				for _, e := range s.moved {
-					if _, err := repointEntries(s.t.path, e.Dir, exe); err != nil {
+					_, backup, err := repointEntries(s.t.c, s.t.path, e.Dir, exe)
+					if err != nil {
 						return err
 					}
+					u.backupNote(s.t.c, backup)
 					changed[s.t.c] = true
 				}
 			}
@@ -383,10 +452,11 @@ func Status(opts Options, u *UI) error {
 					return fmt.Errorf("%s: %w", d, err)
 				}
 				for _, t := range allTargets {
-					n, err := repointEntries(t.path, d, exe)
+					n, backup, err := repointEntries(t.c, t.path, d, exe)
 					if err != nil {
 						return err
 					}
+					u.backupNote(t.c, backup)
 					if n > 0 {
 						changed[t.c] = true
 					}

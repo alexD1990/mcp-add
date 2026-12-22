@@ -6,15 +6,18 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+
+	"github.com/alexD1990/mcp-add/internal/mcpserver"
 )
 
 type Options struct {
 	Dir        string // directory to expose; default: cwd
 	Name       string // server name; default: directory name
-	Client     string // --client: "claude", "antigravity", a comma list, or "all"
+	Client     string // --client: "claude", "antigravity", "opencode", a comma list, or "all"
 	ConfigPath string // explicit client config file (needs a single client)
-	Write      bool   // also add write, edit and git tools (+ go/python tools if detected)
+	Write      bool   // also add write, edit and git tools (+ go/python/js tools if detected)
 	Verbose    bool   // status: list every tool under each server
 }
 
@@ -99,7 +102,7 @@ func hasPythonProject(dir string) bool {
 // dir's server (on either side of WSL).
 func registeredHere(dir string, targets []target) bool {
 	for _, t := range append(detected(Clients), targets...) {
-		refs, err := ourServers(t.path)
+		refs, err := ourServers(t.c, t.path)
 		if err != nil {
 			continue
 		}
@@ -181,6 +184,9 @@ func Run(opts Options, u *UI) error {
 		if hasPythonProject(dir) {
 			groups = addGroups(groups, "python")
 		}
+		if mcpserver.HasJSTests(dir) {
+			groups = addGroups(groups, "js")
+		}
 	}
 
 	upgraded := l.UsesPython()
@@ -201,17 +207,18 @@ func Run(opts Options, u *UI) error {
 			if inTargets(targets, t) {
 				continue
 			}
-			n, err := repointEntries(t.path, dir, exe)
+			n, backup, err := repointEntries(t.c, t.path, dir, exe)
 			if err != nil {
 				return err
 			}
+			u.backupNote(t.c, backup)
 			if n > 0 {
 				alsoUpdated = append(alsoUpdated, t.c.Name)
 			}
 		}
 	}
 
-	done, err := u.register(targets, name, dir, func(t target) map[string]any { return serveEntry(exe, dir, t.path) })
+	done, err := u.register(targets, name, dir, func(t target) map[string]any { return serveEntryFor(t.c, exe, dir, t.path) })
 	if err != nil {
 		return err
 	}
@@ -221,14 +228,35 @@ func Run(opts Options, u *UI) error {
 		u.Printf("  %-18s %s\n", t.c.Name+":", u.Dim(t.path))
 	}
 	u.Printf("  %-18s %s\n", "Server:", u.Dim("mcp serve (built in, no Python needed)"))
+	if note := accessNote(groups); note != "" {
+		u.Printf("  %s\n", note)
+	}
 	if upgraded {
 		u.Printf("\n%s Switched from .mcp/server.py to the built-in server. The old file is kept as\n  .mcp/server.py.old in case you changed it.\n", u.Green("✓"))
 		if len(alsoUpdated) > 0 {
 			u.Printf("  Also updated %s, which ran the old server.py.\n", strings.Join(alsoUpdated, " and "))
 		}
 	}
+	if _, note := customStatus(dir); note != "" {
+		u.Printf("\n  This folder has a .mcp/tools.json with tools of its own. They are off until you\n  look at them and approve them with %s.\n", u.Bold("mcp custom"))
+	}
 	u.nextSteps(done, name)
 	return nil
+}
+
+// accessNote says what the AI can now do beyond reading.
+func accessNote(groups []string) string {
+	write := slices.Contains(groups, "write")
+	runs := slices.ContainsFunc(groups, func(g string) bool { return g == "go" || g == "python" || g == "js" })
+	switch {
+	case write && runs:
+		return "The AI can now change files and run this project's tests."
+	case write:
+		return "The AI can now change files."
+	case runs:
+		return "The AI can now run this project's tests."
+	}
+	return ""
 }
 
 // addPython registers a server.py that stays on Python because the built-in
@@ -247,7 +275,7 @@ func (u *UI) addPython(dir, name string, l local, targets []target, own []string
 		u.Printf("  Keeping .mcp/server.py on Python: it has tools of its own (%s).\n", strings.Join(own, ", "))
 	}
 	done, err := u.register(targets, name, dir, func(t target) map[string]any {
-		return legacyEntry(python, localScript(dir), t.path)
+		return legacyEntryFor(t.c, python, localScript(dir), t.path)
 	})
 	if err != nil {
 		return err
@@ -264,7 +292,7 @@ func (u *UI) addPython(dir, name string, l local, targets []target, own []string
 // pythonFromApps finds the Python an app uses to run dir's server.py.
 func pythonFromApps(dir string) string {
 	for _, t := range detected(Clients) {
-		refs, _ := ourServers(t.path)
+		refs, _ := ourServers(t.c, t.path)
 		for _, e := range refs {
 			if e.Kind == kindLegacy && e.Command != "" && e.isForHere(dir) {
 				return e.Command

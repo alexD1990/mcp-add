@@ -37,9 +37,12 @@ func TestParseClients(t *testing.T) {
 		{"claude", "claude-desktop", false, false},
 		{"antigravity", "antigravity", false, false},
 		{"agy", "antigravity", false, false},
+		{"opencode", "opencode", false, false},
+		{"open-code", "opencode", false, false},
 		{"Claude, antigravity", "claude-desktop antigravity", false, false},
 		{"antigravity,claude,agy", "antigravity claude-desktop", false, false},
-		{"all", "claude-desktop antigravity", true, false},
+		{"opencode,claude", "opencode claude-desktop", false, false},
+		{"all", "claude-desktop antigravity opencode", true, false},
 		{"cursor", "", false, true},
 		{" , ", "", false, true},
 	}
@@ -129,11 +132,45 @@ func TestClaudeFind(t *testing.T) {
 		t.Errorf("msix config: got %q, want %s", p, msixCfg)
 	}
 
-	// The classic install's config wins over the MSIX one.
+	// The MSIX install doesn't read a classic install's config, which stays
+	// behind when the app is replaced.
+	mkdir(t, filepath.Dir(roamingCfg))
+	writeFile(t, roamingCfg, `{}`)
+	if p, _ := ClaudeDesktop.Find(); p != msixCfg {
+		t.Errorf("both: got %q, want %s", p, msixCfg)
+	}
+	if err := os.Remove(msixCfg); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(msix, "Preferences"), "")
+	if p, _ := ClaudeDesktop.Find(); p != msixCfg {
+		t.Errorf("msix in use without a config: got %q, want %s", p, msixCfg)
+	}
+
+	// Newer versions keep their data in Claude-Data. The folder can be there
+	// and be empty while the old one is still in use.
+	data := filepath.Join(h, "AppData", "Local", "Claude-Data")
+	dataCfg := filepath.Join(data, "claude_pzs8sxrjxfjjc", "claude_desktop_config.json")
+	mkdir(t, data)
+	if p, _ := ClaudeDesktop.Find(); p != msixCfg {
+		t.Errorf("empty Claude-Data: got %q, want %s", p, msixCfg)
+	}
+	mkdir(t, filepath.Dir(dataCfg))
+	if p, _ := ClaudeDesktop.Find(); p != msixCfg {
+		t.Errorf("empty package folder in Claude-Data: got %q, want %s", p, msixCfg)
+	}
+	writeFile(t, filepath.Join(filepath.Dir(dataCfg), "Preferences"), "")
+	if p, _ := ClaudeDesktop.Find(); p != dataCfg {
+		t.Errorf("Claude-Data in use: got %q, want %s", p, dataCfg)
+	}
+
+	// Only a classic install.
+	h1 := fakeHome(t)
+	roamingCfg = filepath.Join(h1, "AppData", "Roaming", "Claude", "claude_desktop_config.json")
 	mkdir(t, filepath.Dir(roamingCfg))
 	writeFile(t, roamingCfg, `{}`)
 	if p, _ := ClaudeDesktop.Find(); p != roamingCfg {
-		t.Errorf("roaming: got %q, want %s", p, roamingCfg)
+		t.Errorf("classic: got %q, want %s", p, roamingCfg)
 	}
 
 	// Other apps' package folders don't count.
@@ -426,5 +463,83 @@ func TestWSLMultiUserPicksMatchingUser(t *testing.T) {
 	_ = os.RemoveAll(filepath.Join(users, "ole"))
 	if p, ok := Antigravity.Find(); ok {
 		t.Errorf("system user folders should be skipped, got %q", p)
+	}
+}
+
+// Claude Desktop was replaced by its packaged version, and the old config
+// with a server in it is still there.
+func TestStatusServersInUnusedClaudeConfig(t *testing.T) {
+	setWSL(t, "")
+	h := fakeHome(t)
+	exe := fakeExe(t)
+	repo := filepath.Join(h, "repo")
+	mkdir(t, repo)
+	old := filepath.Join(h, "AppData", "Roaming", "Claude", "claude_desktop_config.json")
+	used := filepath.Join(h, "AppData", "Local", "Packages", "Claude_pzs8sxrjxfjjc", "LocalCache", "Roaming", "Claude", "claude_desktop_config.json")
+	for _, p := range []string{old, used} {
+		mkdir(t, filepath.Dir(p))
+	}
+	writeConfig(t, old, map[string]any{"repo": serve(exe, repo), "other": map[string]any{"command": "x"}})
+	writeConfig(t, used, map[string]any{})
+
+	status := func(input string) string {
+		t.Helper()
+		var out strings.Builder
+		if err := Status(Options{Dir: h}, NewUI(strings.NewReader(input), &out, false)); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	out := status("") // no answer: nothing changes
+	for _, want := range []string{"doesn't read this older config", old, "- repo", "--client claude"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "All in sync") || strings.Contains(out, "- other") {
+		t.Errorf("output:\n%s", out)
+	}
+	if serversIn(t, old)["repo"] == nil {
+		t.Error("removed without asking")
+	}
+
+	// mcp add writes to the config in use and leaves the old one alone.
+	if err := Run(Options{Dir: repo}, testUI("")); err != nil {
+		t.Fatal(err)
+	}
+	if serversIn(t, used)["repo"] == nil || serversIn(t, old)["repo"] == nil {
+		t.Errorf("used %v, old %v", serversIn(t, used), serversIn(t, old))
+	}
+	if out := status(""); !strings.Contains(out, "All in sync") {
+		t.Errorf("registered in the config in use:\n%s", out)
+	}
+
+	// Saying yes removes only ours, and only from the old config.
+	writeConfig(t, used, map[string]any{})
+	status("y\n")
+	if s := serversIn(t, old); s["repo"] != nil || s["other"] == nil {
+		t.Errorf("old config after yes: %v", s)
+	}
+}
+
+func TestWSLFindsPackagedClaude(t *testing.T) {
+	setWSL(t, "Ubuntu-22.04")
+	fakeHome(t)
+	users := t.TempDir()
+	wslUsersGlob = filepath.Join(users, "*") // fakeHome restores it
+	t.Setenv("USER", "alex")
+	// The Windows user name differs from the one in WSL.
+	old := filepath.Join(users, "alex1", "AppData", "Roaming", "Claude", "claude_desktop_config.json")
+	used := filepath.Join(users, "alex1", "AppData", "Local", "Packages", "Claude_pzs8sxrjxfjjc", "LocalCache", "Roaming", "Claude", "claude_desktop_config.json")
+	mkdir(t, filepath.Join(users, "alex1", "AppData", "Local", "Claude-Data"))
+	for _, p := range []string{old, used} {
+		mkdir(t, filepath.Dir(p))
+		writeFile(t, p, `{}`)
+	}
+	if got, _ := ClaudeDesktop.Find(); got != used {
+		t.Errorf("got %q, want %q", got, used)
+	}
+	if got := ClaudeDesktop.unusedConfigs(used); len(got) != 1 || got[0] != old {
+		t.Errorf("unused: %v", got)
 	}
 }

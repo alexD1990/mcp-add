@@ -10,8 +10,17 @@ import (
 	"sync"
 )
 
-// rootKey is the key that holds the servers in every client config we write.
+// rootKey is the key that holds the servers in the classic client configs
+// (Claude Desktop, Antigravity).
 const rootKey = "mcpServers"
+
+// entryStyle is the JSON shape a client uses for one server entry.
+type entryStyle int
+
+const (
+	styleStandard entryStyle = iota // {"command": "...", "args": [...], "env": {...}}
+	styleOpenCode                   // {"type": "local", "command": [...], "environment": {...}}
+)
 
 func homeDir() string {
 	h, _ := os.UserHomeDir()
@@ -25,6 +34,24 @@ type Client struct {
 	Name     string // shown to the user
 	FileName string // config file name, for prompts and help
 	Reload   string // what the user must do after the config changed
+
+	// filePath is the keys leading to the object of servers in this client's
+	// config. Empty means the classic top-level "mcpServers".
+	filePath []string
+	style    entryStyle
+	jsonc    bool // accept // and /* */ comments and trailing commas
+
+	// ownHomeFirst prefers the client in our own home folder to one on the
+	// Windows side when we run inside WSL. For terminal apps, which often run
+	// in WSL; the desktop apps run on Windows.
+	ownHomeFirst bool
+
+	// packageDirs are the config folders of a packaged (MSIX) install, most
+	// preferred first, relative to the home folder and with glob patterns
+	// allowed. One that has anything in it is used even when it has no config
+	// yet and even when there is a config in files: the app doesn't read an
+	// older install's config, which stays behind when it is replaced.
+	packageDirs []string
 
 	// files are config files relative to the home folder, most preferred
 	// first; they may hold glob patterns. The first one that exists is used.
@@ -43,14 +70,20 @@ type Client struct {
 // Claude_pzs8sxrjxfjjc), so it is matched by pattern.
 var msixClaude = filepath.Join("AppData", "Local", "Packages", "*Claude_*", "LocalCache", "Roaming", "Claude")
 
+// claudeData matches the folder where newer packaged versions of Claude
+// Desktop keep their data instead, e.g. Claude-Data\claude_pzs8sxrjxfjjc.
+var claudeData = filepath.Join("AppData", "Local", "Claude-Data", "*[Cc]laude_*")
+
 var (
 	ClaudeDesktop = &Client{
-		ID:       "claude-desktop",
-		Name:     "Claude Desktop",
-		FileName: "claude_desktop_config.json",
-		Reload:   "Restart Claude Desktop",
+		ID:          "claude-desktop",
+		Name:        "Claude Desktop",
+		FileName:    "claude_desktop_config.json",
+		Reload:      "Restart Claude Desktop",
+		packageDirs: []string{claudeData, msixClaude},
 		files: []string{
 			filepath.Join("AppData", "Roaming", "Claude", "claude_desktop_config.json"),
+			filepath.Join(claudeData, "claude_desktop_config.json"),
 			filepath.Join(msixClaude, "claude_desktop_config.json"),
 			filepath.Join("Library", "Application Support", "Claude", "claude_desktop_config.json"),
 			filepath.Join(".config", "Claude", "claude_desktop_config.json"),
@@ -88,13 +121,89 @@ var (
 		},
 	}
 
+	// OpenCode reads its global config from ~/.config/opencode/opencode.json
+	// (or .jsonc). Servers live under "mcp.servers"; each local server has
+	// its executable and arguments in one "command" array.
+	OpenCode = &Client{
+		ID:       "opencode",
+		Name:     "OpenCode",
+		FileName: "opencode.json",
+		Reload:   "Restart OpenCode",
+		files: []string{
+			filepath.Join(".config", "opencode", "opencode.json"),
+			filepath.Join(".config", "opencode", "opencode.jsonc"),
+		},
+		newFile: filepath.Join(".config", "opencode", "opencode.json"),
+		installDirs: []string{
+			filepath.Join(".config", "opencode"),
+		},
+		filePath:     []string{"mcp", "servers"},
+		style:        styleOpenCode,
+		jsonc:        true,
+		ownHomeFirst: true,
+	}
+
 	// Clients lists every supported client, in the order they are shown.
-	Clients = []*Client{ClaudeDesktop, Antigravity}
+	Clients = []*Client{ClaudeDesktop, Antigravity, OpenCode}
 )
 
+// rootKeys returns the keys leading to the servers object in the config.
+func (c *Client) rootKeys() []string {
+	if c != nil && len(c.filePath) > 0 {
+		return c.filePath
+	}
+	return []string{rootKey}
+}
+
+// serversIn returns the object holding servers in cfg, or nil when it does
+// not exist yet. A non-object at any step is an error.
+func (c *Client) serversIn(cfg map[string]any, configPath string) (map[string]any, error) {
+	keys := c.rootKeys()
+	cur := cfg
+	for i, key := range keys {
+		raw, ok := cur[key]
+		if !ok || raw == nil {
+			return nil, nil
+		}
+		m, ok := raw.(map[string]any)
+		if !ok {
+			label := strings.Join(keys[:i+1], ".")
+			return nil, fmt.Errorf("'%s' in %s is not an object", label, configPath)
+		}
+		if i == len(keys)-1 {
+			return m, nil
+		}
+		cur = m
+	}
+	return nil, nil
+}
+
+// serversForWrite returns the object holding servers in cfg, creating it
+// (and any missing parents) when absent. A non-object is an error.
+func (c *Client) serversForWrite(cfg map[string]any, configPath string) (map[string]any, error) {
+	keys := c.rootKeys()
+	cur := cfg
+	for i, key := range keys {
+		raw, ok := cur[key]
+		if !ok || raw == nil {
+			m := map[string]any{}
+			cur[key] = m
+			cur = m
+			continue
+		}
+		m, ok := raw.(map[string]any)
+		if !ok {
+			label := strings.Join(keys[:i+1], ".")
+			return nil, fmt.Errorf("'%s' in %s is not an object. Fix the config file first", label, configPath)
+		}
+		cur = m
+	}
+	return cur, nil
+}
+
 // ParseClients turns a --client value into clients. It takes a comma
-// separated list of "claude" and "antigravity" (with a few aliases), or
-// "all". all reports whether "all" was given.
+// separated list of "claude", "antigravity" and "opencode" (with a few
+// aliases), or "all". all reports whether "all" was given.
 func ParseClients(s string) (clients []*Client, all bool, err error) {
 	seen := map[*Client]bool{}
 	add := func(c *Client) {
@@ -112,14 +221,38 @@ func ParseClients(s string) (clients []*Client, all bool, err error) {
 			add(ClaudeDesktop)
 		case "antigravity", "agy", "google-antigravity":
 			add(Antigravity)
+		case "opencode", "open-code", "open_code":
+			add(OpenCode)
 		default:
-			return nil, false, fmt.Errorf("unknown client %q (use claude, antigravity or all)", strings.TrimSpace(part))
+			return nil, false, fmt.Errorf("unknown client %q (use claude, antigravity, opencode or all)", strings.TrimSpace(part))
 		}
 	}
 	if len(clients) == 0 {
-		return nil, false, fmt.Errorf("no client given (use claude, antigravity or all)")
+		return nil, false, fmt.Errorf("no client given (use claude, antigravity, opencode or all)")
 	}
 	return clients, false, nil
+}
+
+// joinNames joins names as "A", "A and B" or "A, B and C".
+func joinNames(names []string) string {
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return names[0]
+	case 2:
+		return names[0] + " and " + names[1]
+	default:
+		return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+	}
+}
+
+// joinNamesOr joins names as "A", "A or B" or "A, B or C".
+func joinNamesOr(names []string) string {
+	if len(names) < 3 {
+		return strings.Join(names, " or ")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
 }
 
 // clientNames joins client names with "or": "Claude Desktop or Antigravity".
@@ -128,7 +261,7 @@ func clientNames(ts []target) string {
 	for i, t := range ts {
 		names[i] = t.c.Name
 	}
-	return strings.Join(names, " or ")
+	return joinNamesOr(names)
 }
 
 // ── finding the config ───────────────────────────────────────────────────────
@@ -229,8 +362,21 @@ func expand(home, rel string) []string {
 // Find returns the client's config file: the first existing one, or, when
 // the client has been started but has no config yet, where to create it.
 func (c *Client) Find() (string, bool) {
-	homes := searchHomes()
+	if h := homeDir(); c.ownHomeFirst && h != "" {
+		// Both looks in our home come before any in the others: a client
+		// that is installed here but has no config yet still wins.
+		if p, ok := c.findIn([]string{h}); ok {
+			return p, true
+		}
+	}
+	return c.findIn(searchHomes())
+}
+
+func (c *Client) findIn(homes []string) (string, bool) {
 	for _, h := range homes {
+		if p, ok := c.findPackaged(h); ok {
+			return p, true
+		}
 		for _, f := range c.files {
 			for _, p := range expand(h, f) {
 				if fileExists(p) {
@@ -253,6 +399,55 @@ func (c *Client) Find() (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// findPackaged returns the config of a packaged install in home. Of several
+// folders matching one pattern, one that has a config comes first.
+func (c *Client) findPackaged(home string) (string, bool) {
+	for _, d := range c.packageDirs {
+		found := ""
+		for _, dir := range expand(home, d) {
+			p := filepath.Join(dir, c.FileName)
+			if fileExists(p) {
+				return p, true
+			}
+			// An empty folder isn't in use: Claude Desktop can make its new
+			// folder and still keep its data in the old one.
+			if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 && found == "" {
+				found = p
+			}
+		}
+		if found != "" {
+			return found, true
+		}
+	}
+	return "", false
+}
+
+// unusedConfigs returns the client's other config files next to the one at
+// path, in the same home folder: ones the app doesn't read. Empty for clients
+// without packageDirs, and when path is not the one Find picks.
+func (c *Client) unusedConfigs(path string) []string {
+	if len(c.packageDirs) == 0 {
+		return nil
+	}
+	if p, ok := c.Find(); !ok || p != path {
+		return nil
+	}
+	var out []string
+	for _, h := range searchHomes() {
+		if !strings.HasPrefix(path, h+string(filepath.Separator)) {
+			continue
+		}
+		for _, f := range c.files {
+			for _, p := range expand(h, f) {
+				if p != path && fileExists(p) && !sameDir(p, path) {
+					out = append(out, p)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // FindConfig returns the first existing Claude Desktop config.

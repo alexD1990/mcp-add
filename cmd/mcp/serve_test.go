@@ -13,8 +13,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alexD1990/mcp-add/internal/mcpadd"
 	"github.com/alexD1990/mcp-add/internal/mcpserver"
 )
+
+// legacyGroupTools are the tools a server.py from mcp 0.2 had in group.
+func legacyGroupTools(group string) []string {
+	if group == "write" {
+		return []string{"write_file", "edit_file"}
+	}
+	return mcpserver.GroupTools(group)
+}
 
 // legacyPy is a .mcp/server.py like older versions of mcp add wrote, with
 // the tools of groups (only the parts mcp reads from it).
@@ -22,7 +31,7 @@ func legacyPy(groups ...string) string {
 	var b strings.Builder
 	b.WriteString("from mcp.server.fastmcp import FastMCP\n\nmcp = FastMCP(\"x\")\n")
 	for _, g := range groups {
-		for _, tool := range mcpserver.GroupTools(g) {
+		for _, tool := range legacyGroupTools(g) {
 			fmt.Fprintf(&b, "\n\n@mcp.tool()\ndef %s() -> str:\n    return ''\n", tool)
 		}
 	}
@@ -131,7 +140,7 @@ func TestServeOldPythonServer(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	want := "read_file,list_directory,search_content,write_file,edit_file,git_status,git_diff,git_log,git_commit,git_branch"
+	want := "read_file,list_directory,search_content,write_file,edit_file,move_file,delete_file,git_status,git_diff,git_log,git_commit,git_branch"
 	if got := strings.Join(toolNames(t, res["2"]), ","); got != want {
 		t.Errorf("tools from server.py: %s", got)
 	}
@@ -197,5 +206,58 @@ func TestServeRefusesHomeFolder(t *testing.T) {
 	var errOut bytes.Buffer
 	if code := runServe(context.Background(), []string{home}, strings.NewReader(""), io.Discard, &errOut); code != 1 || !strings.Contains(errOut.String(), "home folder") {
 		t.Errorf("home: %d %q", code, errOut.String())
+	}
+}
+
+// Custom tools through the real command: off, approved and changed. The
+// built-in tools are there all the time.
+func TestServeCustomTools(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, "repo")
+	if err := os.MkdirAll(filepath.Join(dir, ".mcp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, ".mcp", name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("config.json", `{"version": 2, "name": "repo", "groups": ["read"]}`)
+	const list = `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
+	check := func(when string, custom bool, log string) {
+		t.Helper()
+		results, stderr, code := serveSession(t, dir, list)
+		got := string(results["1"])
+		if code != 0 || !strings.Contains(got, `"read_file"`) {
+			t.Errorf("%s: code %d, tools %s", when, code, got)
+		}
+		if strings.Contains(got, `"go_version"`) != custom {
+			t.Errorf("%s: custom tool listed = %v, want %v", when, !custom, custom)
+		}
+		if log == "" && strings.Contains(stderr, "custom") || !strings.Contains(stderr, log) {
+			t.Errorf("%s: stderr %q, want %q", when, stderr, log)
+		}
+	}
+	const tools = `{"version": 1, "tools": [{"name": "go_version", "description": "Go version.", "command": ["go", "version"]}]}`
+	check("no file", false, "")
+	write("tools.json", tools)
+	check("not approved", false, "not approved")
+	u := mcpadd.NewUI(strings.NewReader("y\n"), io.Discard, false)
+	if err := mcpadd.Custom(mcpadd.Options{Dir: dir}, u); err != nil {
+		t.Fatal(err)
+	}
+	check("approved", true, "custom tools go_version")
+	write("tools.json", strings.Replace(tools, `"version"]`, `"env"]`, 1))
+	check("changed", false, "not approved")
+	write("tools.json", `{"version": 1, "tools": [}`)
+	check("broken", false, "not valid JSON")
+}
+
+func TestCustomTakesNoYesFlag(t *testing.T) {
+	if code := run([]string{"custom", "-y", t.TempDir()}); code != 2 {
+		t.Errorf("mcp custom -y: exit code %d, want 2", code)
 	}
 }

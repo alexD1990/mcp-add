@@ -56,6 +56,20 @@ func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	defer srv.Close()
 	fmt.Fprintf(stderr, "mcp serve: %s for %s, groups %s\n", name, dir, strings.Join(groups, ", "))
 
+	// A problem with the user's own tools never stops the built-in ones.
+	custom, problem := mcpadd.ApprovedCustomTools(dir)
+	if problem != "" {
+		fmt.Fprintf(stderr, "mcp serve: %s\n", problem)
+	}
+	if len(custom) > 0 {
+		names := make([]string, len(custom))
+		for i, t := range custom {
+			names[i] = t.Name
+		}
+		srv.AddCustom(custom)
+		fmt.Fprintf(stderr, "mcp serve: custom tools %s\n", strings.Join(names, ", "))
+	}
+
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := srv.Serve(ctx, stdin, stdout); err != nil && !errors.Is(err, context.Canceled) {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -56,43 +57,6 @@ func truncate(s string) string {
 	return s
 }
 
-// extraBinDirs are where go, git and friends are usually installed. The
-// apps start the server without a login shell (wsl.exe -e, a desktop
-// launcher), so PATH may not have them.
-func extraBinDirs() []string {
-	home, _ := os.UserHomeDir()
-	dirs := []string{
-		"/usr/local/go/bin",
-		filepath.Join(home, "go", "bin"),
-		filepath.Join(home, ".local", "go", "bin"),
-		filepath.Join(home, ".local", "bin"),
-		filepath.Join(home, ".cargo", "bin"),
-		"/usr/local/bin",
-		"/opt/homebrew/bin",
-		"/usr/lib/go/bin",
-		"/snap/bin",
-	}
-	if m, _ := filepath.Glob(filepath.Join(home, "sdk", "go*", "bin")); len(m) > 0 {
-		dirs = append(dirs, m[len(m)-1])
-	}
-	return dirs
-}
-
-// lookPath returns name if it is on PATH, else the first executable name in
-// extraBinDirs, else name (and running it reports it missing).
-func lookPath(name string) string {
-	if _, err := exec.LookPath(name); err == nil || runtime.GOOS == "windows" || strings.ContainsRune(name, '/') {
-		return name
-	}
-	for _, d := range extraBinDirs() {
-		p := filepath.Join(d, name)
-		if fi, err := os.Stat(p); err == nil && fi.Mode().IsRegular() && fi.Mode()&0o111 != 0 {
-			return p
-		}
-	}
-	return name
-}
-
 // acquireRun reserves a command execution slot and creates a timeout context.
 // Callers that hold fsMu or gitMu must call acquireRun before acquiring those
 // locks so queued commands cannot block file tools.
@@ -114,9 +78,9 @@ func (s *Server) acquireRun(ctx context.Context, timeout time.Duration, cmdDesc 
 	return ctx, cancel, release, Result{}
 }
 
-// run runs args in the folder, the way the Python server's _run did: stdout
-// then stderr, trimmed, "exit code N" first when it failed, "ok" when it
-// printed nothing.
+// run runs a build or test command in the folder: stdout then stderr,
+// trimmed, "exit code N" first when it failed, "ok" when it printed nothing.
+// The middle of a long output is left out.
 func (s *Server) run(ctx context.Context, timeout time.Duration, env []string, args ...string) Result {
 	ctx, cancel, release, errRes := s.acquireRun(ctx, timeout, strings.Join(args, " "))
 	if errRes.IsError {
@@ -124,21 +88,46 @@ func (s *Server) run(ctx context.Context, timeout time.Duration, env []string, a
 	}
 	defer release()
 	defer cancel()
-	return s.runLocked(ctx, timeout, env, args...)
+	limit := s.runLimit()
+	stdout, stderr := endsBuffer{max: limit}, endsBuffer{max: limit}
+	return s.runTo(ctx, timeout, env, &stdout, &stderr, func() string {
+		return joinOutput(stdout.output(), stderr.output())
+	}, args...)
 }
 
-// runLocked executes args using an already-acquired command slot and context.
+// runLocked is run for git commands: it uses an already-acquired command slot
+// and context, and leaves out the end of a long output.
 func (s *Server) runLocked(ctx context.Context, timeout time.Duration, env []string, args ...string) Result {
+	limit := s.runLimit()
+	stdout, stderr := limitedBuffer{max: limit}, limitedBuffer{max: limit}
+	return s.runTo(ctx, timeout, env, &stdout, &stderr, func() string {
+		out := stdout.buf.String() + stderr.buf.String()
+		if !utf8.ValidString(out) {
+			out = strings.ToValidUTF8(out, "\uFFFD")
+		}
+		out = truncate(strings.TrimSpace(out))
+		if (stdout.truncated || stderr.truncated) && !strings.HasSuffix(out, "\n... (truncated)") {
+			out += "\n... (truncated)"
+		}
+		return out
+	}, args...)
+}
+
+// runLimit is the most bytes kept in memory of a command's stdout or stderr.
+func (s *Server) runLimit() int {
+	if s.maxRunBytes <= 0 {
+		return defaultMaxRunBytes
+	}
+	return s.maxRunBytes
+}
+
+// runTo runs args with its output going to stdout and stderr. text is called
+// when the command is done, to get the output to return.
+func (s *Server) runTo(ctx context.Context, timeout time.Duration, env []string, stdout, stderr io.Writer, text func() string, args ...string) Result {
 	cmd := exec.CommandContext(ctx, lookPath(args[0]), args[1:]...)
 	cmd.Dir = s.base
 	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), env...)
-	limit := s.maxRunBytes
-	if limit <= 0 {
-		limit = defaultMaxRunBytes
-	}
-	stdout := limitedBuffer{max: limit}
-	stderr := limitedBuffer{max: limit}
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr // stdin is the null device, never ours
+	cmd.Stdout, cmd.Stderr = stdout, stderr // stdin is the null device, never ours
 	cmd.WaitDelay = waitDelay
 	killGroup(cmd)
 
@@ -158,14 +147,7 @@ func (s *Server) runLocked(ctx context.Context, timeout time.Duration, env []str
 	} else if err != nil {
 		return errorf("Error: %v", err)
 	}
-	out := stdout.buf.String() + stderr.buf.String()
-	if !utf8.ValidString(out) {
-		out = strings.ToValidUTF8(out, "\uFFFD")
-	}
-	out = truncate(strings.TrimSpace(out))
-	if (stdout.truncated || stderr.truncated) && !strings.HasSuffix(out, "\n... (truncated)") {
-		out += "\n... (truncated)"
-	}
+	out := text()
 	switch {
 	case code != 0:
 		return textResult(fmt.Sprintf("exit code %d\n%s", code, out))
@@ -370,44 +352,6 @@ func ensureGitTopLevel(ctx context.Context, s *Server) string {
 	return ""
 }
 
-// checkBranchProtectedPaths refuses branch switches that would touch protected
-// paths (.mcp/, .git/) tracked in the current index or in targetRef.
-// Must be called with runSem and gitMu held.
-func checkBranchProtectedPaths(ctx context.Context, s *Server, targetRef string) string {
-	res := s.runLocked(ctx, gitTimeout, nil, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "ls-files")
-	if res.IsError {
-		return res.Text
-	}
-	if !strings.HasPrefix(res.Text, "exit code") && res.Text != "ok" {
-		for _, line := range strings.Split(res.Text, "\n") {
-			p := strings.TrimSpace(line)
-			if p == "" {
-				continue
-			}
-			if blockedParts(strings.Split(filepath.ToSlash(p), "/")) != "" {
-				return fmt.Sprintf("Error: refusing branch switch because tracked path %s is protected", p)
-			}
-		}
-	}
-
-	res = s.runLocked(ctx, gitTimeout, nil, "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotepath=false", "ls-tree", "-r", "--name-only", targetRef)
-	if res.IsError {
-		return res.Text
-	}
-	if !strings.HasPrefix(res.Text, "exit code") && res.Text != "ok" {
-		for _, line := range strings.Split(res.Text, "\n") {
-			p := strings.TrimSpace(line)
-			if p == "" {
-				continue
-			}
-			if blockedParts(strings.Split(filepath.ToSlash(p), "/")) != "" {
-				return fmt.Sprintf("Error: refusing branch switch because target %s tracks protected path %s", targetRef, p)
-			}
-		}
-	}
-	return ""
-}
-
 func gitBranch(ctx context.Context, s *Server, args json.RawMessage) Result {
 	a := struct {
 		Action string `json:"action"`
@@ -460,10 +404,11 @@ func gitBranch(ctx context.Context, s *Server, args json.RawMessage) Result {
 		if msg := ensureGitTopLevel(ctx, s); msg != "" {
 			return errorf("%s", msg)
 		}
-		if msg := checkBranchProtectedPaths(ctx, s, a.Name); msg != "" {
+		target, msg := switchArgs(ctx, s, a.Name)
+		if msg != "" {
 			return errorf("%s", msg)
 		}
-		return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "switch", a.Name)
+		return s.runLocked(ctx, gitTimeout, nil, append([]string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "switch"}, target...)...)
 	case "create":
 		if a.Name == "" {
 			return errorf("Error: missing argument: name")
@@ -489,10 +434,11 @@ func gitBranch(ctx context.Context, s *Server, args json.RawMessage) Result {
 			return errorf("%s", msg)
 		}
 		if a.From != "" {
-			if msg := checkBranchProtectedPaths(ctx, s, a.From); msg != "" {
+			start, msg := startPoint(ctx, s, a.From)
+			if msg != "" {
 				return errorf("%s", msg)
 			}
-			return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "switch", "-c", a.Name, a.From)
+			return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "switch", "-c", a.Name, start)
 		}
 		return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "switch", "-c", a.Name)
 	case "delete":

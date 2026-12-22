@@ -30,18 +30,17 @@ func resolveDir(dir string) (string, error) {
 }
 
 // ourServers returns the entries made by mcp add / apm add, sorted by name.
-func ourServers(configPath string) ([]Entry, error) {
-	cfg, err := readConfig(configPath)
+func ourServers(c *Client, configPath string) ([]Entry, error) {
+	cfg, err := readClientConfig(c, configPath)
 	if err != nil {
 		return nil, err
 	}
-	raw, ok := cfg[rootKey]
-	if !ok || raw == nil {
-		return nil, nil
+	servers, err := c.serversIn(cfg, configPath)
+	if err != nil {
+		return nil, err
 	}
-	servers, ok := raw.(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("'%s' in %s is not an object", rootKey, configPath)
+	if servers == nil {
+		return nil, nil
 	}
 	names := make([]string, 0, len(servers))
 	for n := range servers {
@@ -58,23 +57,26 @@ func ourServers(configPath string) ([]Entry, error) {
 }
 
 // removeEntries deletes the named servers from the config in one write.
-func removeEntries(configPath string, names []string) error {
+// Returns where the original config was saved, if it was (see
+// writeClientConfig).
+func removeEntries(c *Client, configPath string, names []string) (backup string, err error) {
 	if len(names) == 0 {
-		return nil
+		return "", nil
 	}
-	cfg, err := readConfig(configPath)
+	cfg, err := readClientConfig(c, configPath)
 	if err != nil {
-		return err
+		return "", err
 	}
-	servers, _ := cfg[rootKey].(map[string]any)
+	servers, _ := c.serversIn(cfg, configPath)
 	for _, n := range names {
 		delete(servers, n)
 	}
-	return writeJSONAtomic(configPath, cfg)
+	return writeClientConfig(c, configPath, cfg)
 }
 
 // removeLocal deletes the files mcp add creates in dir/.mcp and then the
-// folder itself if nothing else is in it. Reports whether .mcp/ is gone.
+// folder itself if nothing else is in it. The user's own tools in tools.json
+// are kept, but no longer approved. Reports whether .mcp/ is gone.
 func removeLocal(dir string) (bool, error) {
 	for _, f := range []string{localConfig(dir), localScript(dir), oldScript(dir)} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -84,6 +86,9 @@ func removeLocal(dir string) (bool, error) {
 	if err := os.RemoveAll(filepath.Join(mcpDir(dir), "__pycache__")); err != nil {
 		return false, err
 	}
+	if err := forgetCustom(dir); err != nil {
+		return false, err
+	}
 	if err := os.Remove(mcpDir(dir)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return true, nil
@@ -91,6 +96,13 @@ func removeLocal(dir string) (bool, error) {
 		return false, nil // not empty: leave the user's other files alone
 	}
 	return true, nil
+}
+
+// onlyCustom reports whether a tools.json that is kept is all there is in
+// dir/.mcp.
+func onlyCustom(dir string) bool {
+	entries, err := os.ReadDir(mcpDir(dir))
+	return err == nil && len(entries) == 1 && entries[0].Name() == filepath.Base(customFile(dir)) && keepsCustom(dir)
 }
 
 func slashDir(p string) string { return p + string(filepath.Separator) }
@@ -109,7 +121,7 @@ func otherUsers(targets []target, dir string) []string {
 		}
 	}
 	for _, t := range targets {
-		refs, err := ourServers(t.path)
+		refs, err := ourServers(t.c, t.path)
 		if err != nil {
 			continue
 		}
@@ -124,7 +136,7 @@ func otherUsers(targets []target, dir string) []string {
 		if inTargets(targets, t) {
 			continue
 		}
-		refs, err := ourServers(t.path)
+		refs, err := ourServers(t.c, t.path)
 		if err != nil {
 			continue
 		}
@@ -157,11 +169,11 @@ func Remove(opts Options, u *UI) error {
 	}
 	var finds []found
 	for _, t := range targets {
-		cfg, err := readConfig(t.path)
+		cfg, err := readClientConfig(t.c, t.path)
 		if err != nil {
 			return err
 		}
-		servers, _ := cfg[rootKey].(map[string]any)
+		servers, _ := t.c.serversIn(cfg, t.path)
 		var names []string
 		for name, raw := range servers {
 			e, ours := parseEntry(name, raw)
@@ -177,7 +189,7 @@ func Remove(opts Options, u *UI) error {
 	// Apps left out by --client that still run this folder's server keep
 	// it: then only the entries go, not .mcp/.
 	users := otherUsers(targets, dir)
-	local := dirExists(mcpDir(dir)) && len(users) == 0
+	local := dirExists(mcpDir(dir)) && len(users) == 0 && !onlyCustom(dir)
 
 	if len(finds) == 0 && !local {
 		u.Printf("Nothing to remove for %s\n", dir)
@@ -191,7 +203,7 @@ func Remove(opts Options, u *UI) error {
 		}
 	}
 	if local {
-		u.Printf("  - %s\n", slashDir(mcpDir(dir)))
+		u.Printf("  - %s\n", localRemoval(dir))
 	}
 	if len(users) > 0 {
 		u.Printf("  %s\n", u.Dim(".mcp/ is kept: "+strings.Join(users, " and ")+" still uses it."))
@@ -201,9 +213,11 @@ func Remove(opts Options, u *UI) error {
 	}
 
 	for _, f := range finds {
-		if err := removeEntries(f.t.path, f.names); err != nil {
+		backup, err := removeEntries(f.t.c, f.t.path, f.names)
+		if err != nil {
 			return err
 		}
+		u.backupNote(f.t.c, backup)
 	}
 	if local {
 		gone, err := removeLocal(dir)
@@ -211,7 +225,11 @@ func Remove(opts Options, u *UI) error {
 			return err
 		}
 		if !gone {
-			u.Warnf(".mcp/ still has other files in it, so it was kept.")
+			u.keptNote(dir)
+		}
+	} else if len(users) == 0 && dirExists(mcpDir(dir)) {
+		if err := forgetCustom(dir); err != nil {
+			return err
 		}
 	}
 	u.Printf("\n%s Removed.\n", u.Green("✓"))

@@ -106,7 +106,7 @@ func writeLocal(dir, name string, groups []string) error {
 // ── groups ───────────────────────────────────────────────────────────────────
 
 // sortGroups puts groups in the usual order (read, git_read, write, git, go,
-// python) without duplicates, normalizing away git_read when git is also
+// python, js) without duplicates, normalizing away git_read when git is also
 // present. Unknown groups go last.
 func sortGroups(groups []string) []string {
 	hasGit := slices.Contains(groups, "git")
@@ -205,24 +205,25 @@ func upgradeFolder(dir, name string, groups []string) error {
 
 // repointEntries makes every entry in the config at path that runs dir's
 // server (old or new form) start `mcp serve dir` with exe. Returns how many
-// it changed.
-func repointEntries(path, dir, exe string) (int, error) {
-	cfg, err := readConfig(path)
+// it changed, and where the original config was saved, if it was (see
+// writeClientConfig).
+func repointEntries(c *Client, path, dir, exe string) (n int, backup string, err error) {
+	cfg, err := readClientConfig(c, path)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
-	servers, _ := cfg[rootKey].(map[string]any)
-	n := 0
+	servers, _ := c.serversIn(cfg, path)
 	for name, raw := range servers {
 		if e, ours := parseEntry(name, raw); ours && e.isForHere(dir) {
-			servers[name] = mergeEntry(raw, serveEntry(exe, dir, path))
+			servers[name] = mergeEntry(raw, serveEntryFor(c, exe, dir, path))
 			n++
 		}
 	}
 	if n == 0 {
-		return 0, nil
+		return 0, "", nil
 	}
-	return n, writeJSONAtomic(path, cfg)
+	backup, err = writeClientConfig(c, path, cfg)
+	return n, backup, err
 }
 
 // localName is the server name in dir/.mcp/config.json, or the folder name.

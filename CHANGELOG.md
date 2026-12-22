@@ -6,6 +6,61 @@ All notable changes to `mcp` are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+### Added
+
+- OpenCode support: `mcp add`, `mcp status` and `mcp remove` manage servers in
+  `~/.config/opencode/opencode.json` (or `.jsonc`, including comments and
+  trailing commas) under `mcp.servers`. Use `--client opencode` to pick it
+  explicitly; it is detected and offered like the other clients. Requires
+  OpenCode v2.
+- OpenCode's config is written back as plain JSON. When it has comments, the
+  original is first saved next to it as `opencode.jsonc.bak` (never overwriting
+  an older copy), and `mcp` says where. If the copy can't be made, the config is
+  left unchanged.
+- Inside WSL, an OpenCode installed in WSL is preferred to one on Windows.
+  Claude Desktop and Antigravity are still looked for on Windows first.
+- `move_file` and `delete_file` (with `-w`): move, rename or delete one regular
+  file. `move_file` creates missing folders and never overwrites; neither works
+  on folders, symlinks or anything in `.git/` or `.mcp/`. **Servers that already
+  have the write tools get these two when `mcp` is upgraded**, without running
+  `mcp add` again.
+- `js_test` (`js` group) for JavaScript and TypeScript: runs the `test` script in
+  `package.json` with the project's package manager (npm, pnpm, yarn or bun).
+  `mcp add -w` adds it when there is such a script; **run `mcp add -w` again in
+  projects you set up earlier.**
+- `mcp custom`: make your own commands into tools. It creates `.mcp/tools.json`,
+  checks it, shows what each tool runs and asks for approval. Custom tools are
+  off until you approve them, and again whenever the file changes. Existing
+  projects need no changes, and `.mcp/config.json` keeps its format.
+- `mcp add -w` says when the AI can now change files and run the project's tests.
+
+### Fixed
+
+- Claude Desktop on Windows: when an older config is left behind in
+  `%APPDATA%\Claude`, `mcp` now uses the one that the packaged (MSIX) app reads,
+  in `%LOCALAPPDATA%\Claude-Data` or `%LOCALAPPDATA%\Packages`. Before, `mcp add`
+  reported success but the server never showed up. `mcp status` tells when
+  servers are still in the older config, and offers to remove them.
+- `git_branch` could switch to a branch with files in `.mcp/`, which it is meant
+  to refuse, when the branch was only on a remote, shared its name with a tag,
+  was given as `a...b` in `from`, or had a very long file list. It now checks
+  every file of exactly the commit it switches to, and refuses when it can't.
+- Long output from `go_build`, `go_test`, `pytest` and `js_test` lost its end,
+  where the failures and totals are. Now the middle is left out instead, with a
+  note that says how much.
+
+### Changed
+
+- Programs are looked for in more places when they aren't on the app's `PATH`:
+  nvm, fnm, Volta, mise, asdf, bun and pnpm folders, and the usual ones on
+  Windows. Inside WSL, a Linux program is preferred to a Windows one.
+- `.mcp/config.json` may contain the new `js` group. `mcp` 0.4.0 and older refuse
+  to start a server with it, which matters when the same folder is used from both
+  Windows and WSL: upgrade `mcp` on both sides.
+- Building from source needs Go 1.26.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added
@@ -258,7 +313,8 @@ and in WSL against the Windows apps.
   offer to clean up.
 - Install script for Linux, macOS and WSL.
 
-[Unreleased]: https://github.com/alexD1990/mcp-add/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/alexD1990/mcp-add/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/alexD1990/mcp-add/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/alexD1990/mcp-add/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/alexD1990/mcp-add/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/alexD1990/mcp-add/compare/v0.2.0...v0.3.0
