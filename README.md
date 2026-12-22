@@ -197,6 +197,12 @@ go test ./...
 go build -o ~/.local/bin/mcp ./cmd/mcp
 ```
 
+The end-to-end tests run the built program the way a user and an app do, with real git, node, Python and older versions of `mcp` (Linux, not WSL):
+
+```sh
+git fetch --tags && go test -tags e2e -count=1 -v ./e2e
+```
+
 No dependencies outside the Go standard library. Tests run on Linux and Windows on `dev`, plus macOS on `main` and pull requests.
 
 To release, tag and push: `git tag v0.2.0 && git push origin v0.2.0`. GitHub Actions builds for Linux, macOS and Windows.
