@@ -812,6 +812,13 @@ func TestRunTimeoutKillsChildrenCrossPlatform(t *testing.T) {
 	if !r.IsError || !strings.Contains(r.Text, "command timed out") {
 		t.Fatalf("expected timeout error, got %+v", r)
 	}
+	assertChildGone(t, addrFile)
+}
+
+// assertChildGone fails if the "child" helper process that wrote its address
+// to addrFile still runs.
+func assertChildGone(t *testing.T, addrFile string) {
+	t.Helper()
 	raw, err := os.ReadFile(addrFile)
 	if err != nil || strings.TrimSpace(string(raw)) == "" {
 		t.Fatalf("child did not record listener address before timeout: %v", err)
@@ -846,6 +853,17 @@ func TestHelperProcess(t *testing.T) {
 		}
 	}
 	switch mode {
+	case "args": // the arguments after "args", and the folder it runs in
+		for i, a := range os.Args {
+			if a == "--" {
+				dir, _ := os.Getwd()
+				if real, err := filepath.EvalSymlinks(dir); err == nil {
+					dir = real
+				}
+				fmt.Printf("%q in %q", os.Args[i+2:], dir)
+				break
+			}
+		}
 	case "flood":
 		chunk := strings.Repeat("0123456789abcdef", 64) + "\n"
 		for i := 0; i < 64; i++ {

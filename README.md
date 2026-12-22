@@ -50,6 +50,7 @@ That's it. Run `mcp status` to see your servers, and `mcp remove` in the folder 
 |---|---|
 | `mcp add` | Add a read-only server for this folder (plus git reading in a git repo) |
 | `mcp add -w` | Add one that can also write files, use git, and run the project's tests (Go, Python, JavaScript and TypeScript) |
+| `mcp custom` | Make your own commands into tools ([more](#your-own-tools)) |
 | `mcp status` | List your servers per app, and offer to clean up broken ones |
 | `mcp status -v` | Same, with every tool listed |
 | `mcp remove` | Remove this folder's server from all apps, and delete its `.mcp/` folder |
@@ -94,9 +95,46 @@ Servers made by `mcp` 0.2 or older run a Python `.mcp/server.py` and are marked 
 
 Each change is asked for separately (`[y/N]`). Nothing changes unless you answer `y`. Servers that run on the other side of WSL (a WSL server seen from Windows, or the other way round) are shown with `·` and left alone.
 
+### Your own tools
+
+`mcp custom` turns commands of your own into tools: a linter, dbt, a script in the project. Run it in a folder that is set up with `mcp add`:
+
+1. `mcp custom` creates `.mcp/tools.json`.
+2. List your commands in it:
+   ```json
+   {
+     "version": 1,
+     "tools": [
+       {
+         "name": "lint",
+         "description": "Run ESLint on the project.",
+         "command": ["npm", "run", "lint"],
+         "timeout": 120
+       }
+     ]
+   }
+   ```
+3. `mcp custom` again checks the file, shows what each tool runs and asks you to approve them.
+4. Restart the app.
+
+| Field | |
+|---|---|
+| `name` | Lowercase letters, digits and `_`. Not the name of a built-in tool |
+| `description` | Tells the AI when to use the tool |
+| `command` | The program and its arguments, each as its own text. There is no shell, so `&&`, `*`, `~` and `$HOME` mean nothing special; put such things in a script. A path like `./scripts/check.sh` is relative to the project |
+| `timeout` | Seconds, 1–1800. Default 120 |
+
+The commands are fixed: the AI chooses when to run one, not what is in it.
+
+**Approval.** The file decides what runs on your machine, so it only counts once you have approved exactly what is in it. If it changes, by a `git pull` for example, all custom tools are off until you run `mcp custom` again. Windows and WSL each have their own approvals: approve on the side where `mcp` runs.
+
+Approval does not cover what a command starts in turn. If you approve `npm run lint`, the AI can change what `lint` does in `package.json`, if it has the write tools. And it protects against changes through git and the AI's file tools, not against code that already runs with your rights, such as a test the AI wrote.
+
 ### What gets written
 
 - `.mcp/config.json` in your project, with the server's name and tool groups. Add `.mcp/` to `.gitignore`. If a folder comes with a `.mcp/` that no app on your machine uses yet (a cloned repo, say), `mcp add` sets it up read-only unless you add `-w`.
+- `.mcp/tools.json`, only if you run `mcp custom`. To share your tools with others, commit this one file (`git add -f .mcp/tools.json`); everyone approves it on their own machine. `git_branch` then refuses to switch branches, since it never touches files in `.mcp/`.
+- `~/.mcp-add/approvals.json`, with the custom tools you have approved.
 - One entry in each app's config, which starts the server built into `mcp`:
   ```json
   "my-project": {

@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/alexD1990/mcp-add/internal/mcpserver"
 )
 
 // padRight pads s with spaces to width w (counted in runes).
@@ -156,6 +158,11 @@ func statusEntry(e Entry) (row statusRow, stale, moved, old bool) {
 			return row, true, false, false
 		}
 		row.groups = groupTools(l.ServedGroups())
+		custom, note := customStatus(e.Dir)
+		if len(custom) > 0 {
+			row.groups = append(row.groups, ToolGroup{mcpserver.CustomGroup, custom})
+		}
+		row.note = note
 		row.mode = ServerMode(row.groups)
 		if e.Command != "" && !fileExists(e.Command) {
 			row.problem = "mcp not found at " + e.Command
@@ -351,7 +358,7 @@ func Status(opts Options, u *UI) error {
 			}
 		}
 		if orphan {
-			u.Printf("  - %s\n", slashDir(mcpDir(dir)))
+			u.Printf("  - %s\n", localRemoval(dir))
 		}
 		if u.Confirm("Cleanup?", false) {
 			for _, s := range sections {
@@ -370,7 +377,7 @@ func Status(opts Options, u *UI) error {
 					return err
 				}
 				if !gone {
-					u.Warnf(".mcp/ still has other files in it, so it was kept.")
+					u.keptNote(dir)
 				}
 			}
 			u.Printf("%s Cleaned up.\n", u.Green("✓"))
