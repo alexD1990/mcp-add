@@ -41,6 +41,11 @@ type Client struct {
 	style    entryStyle
 	jsonc    bool // accept // and /* */ comments and trailing commas
 
+	// ownHomeFirst prefers the client in our own home folder to one on the
+	// Windows side when we run inside WSL. For terminal apps, which often run
+	// in WSL; the desktop apps run on Windows.
+	ownHomeFirst bool
+
 	// files are config files relative to the home folder, most preferred
 	// first; they may hold glob patterns. The first one that exists is used.
 	files []string
@@ -119,9 +124,10 @@ var (
 		installDirs: []string{
 			filepath.Join(".config", "opencode"),
 		},
-		filePath: []string{"mcp", "servers"},
-		style:    styleOpenCode,
-		jsonc:    true,
+		filePath:     []string{"mcp", "servers"},
+		style:        styleOpenCode,
+		jsonc:        true,
+		ownHomeFirst: true,
 	}
 
 	// Clients lists every supported client, in the order they are shown.
@@ -343,7 +349,17 @@ func expand(home, rel string) []string {
 // Find returns the client's config file: the first existing one, or, when
 // the client has been started but has no config yet, where to create it.
 func (c *Client) Find() (string, bool) {
-	homes := searchHomes()
+	if h := homeDir(); c.ownHomeFirst && h != "" {
+		// Both looks in our home come before any in the others: a client
+		// that is installed here but has no config yet still wins.
+		if p, ok := c.findIn([]string{h}); ok {
+			return p, true
+		}
+	}
+	return c.findIn(searchHomes())
+}
+
+func (c *Client) findIn(homes []string) (string, bool) {
 	for _, h := range homes {
 		for _, f := range c.files {
 			for _, p := range expand(h, f) {

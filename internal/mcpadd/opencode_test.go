@@ -463,3 +463,104 @@ func TestAddToClaudeAndOpenCode(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOpenCodeInWSLPrefersOwnHome(t *testing.T) {
+	const (
+		none = iota
+		folder
+		config
+	)
+	for _, c := range []struct {
+		name         string
+		wsl, windows int
+		want         string // "wsl", "windows" or ""
+	}{
+		{"config on both sides", config, config, "wsl"},
+		{"only in WSL", config, none, "wsl"},
+		{"only on Windows", none, config, "windows"},
+		{"installed in WSL, config on Windows", folder, config, "wsl"},
+		{"only installed on Windows", none, folder, "windows"},
+		{"nowhere", none, none, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			setWSL(t, "Ubuntu-22.04")
+			home := fakeHome(t)
+			users := t.TempDir()
+			wslUsersGlob = filepath.Join(users, "*") // fakeHome restores it
+			t.Setenv("USER", "me")
+
+			paths := map[string]string{
+				"wsl":     filepath.Join(home, ".config", "opencode", "opencode.json"),
+				"windows": filepath.Join(users, "me", ".config", "opencode", "opencode.json"),
+				"":        "",
+			}
+			for side, state := range map[string]int{"wsl": c.wsl, "windows": c.windows} {
+				if state >= folder {
+					mkdir(t, filepath.Dir(paths[side]))
+				}
+				if state == config {
+					writeFile(t, paths[side], `{}`)
+				}
+			}
+			if got, ok := OpenCode.Find(); got != paths[c.want] || ok != (c.want != "") {
+				t.Errorf("Find() = %q %v, want %q", got, ok, paths[c.want])
+			}
+		})
+	}
+}
+
+func TestDesktopAppsInWSLStillPreferWindows(t *testing.T) {
+	setWSL(t, "Ubuntu-22.04")
+	home := fakeHome(t)
+	users := t.TempDir()
+	wslUsersGlob = filepath.Join(users, "*")
+	for client, rel := range map[*Client][2]string{
+		ClaudeDesktop: {".config/Claude", "AppData/Roaming/Claude"},
+		Antigravity:   {".gemini/config", ".gemini/config"},
+	} {
+		own := filepath.Join(home, filepath.FromSlash(rel[0]), client.FileName)
+		win := filepath.Join(users, "me", filepath.FromSlash(rel[1]), client.FileName)
+		for _, p := range []string{own, win} {
+			mkdir(t, filepath.Dir(p))
+			writeFile(t, p, `{}`)
+		}
+		if got, _ := client.Find(); got != win {
+			t.Errorf("%s: Find() = %q, want %q", client.Name, got, win)
+		}
+	}
+}
+
+func TestOpenCodeInWSLStartsServerDirectly(t *testing.T) {
+	setWSL(t, "Ubuntu-22.04")
+	home := fakeHome(t)
+	users := t.TempDir()
+	wslUsersGlob = filepath.Join(users, "*")
+	exe := fakeExe(t)
+	repo := filepath.Join(home, "repo")
+	mkdir(t, repo)
+	own := filepath.Join(home, ".config", "opencode", "opencode.json")
+	win := filepath.Join(users, "me", ".config", "opencode", "opencode.json")
+	for _, p := range []string{own, win} {
+		mkdir(t, filepath.Dir(p))
+		writeFile(t, p, `{}`)
+	}
+	if err := Run(Options{Dir: repo, Client: "opencode"}, testUI("")); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := openCodeServers(t, own)["repo"].(map[string]any)
+	cmd, _ := raw["command"].([]any)
+	if !slices.Equal(cmd, []any{exe, "serve", repo}) {
+		t.Errorf("command = %v", cmd)
+	}
+	if got := readText(t, win); got != `{}` {
+		t.Errorf("the Windows config was changed: %s", got)
+	}
+
+	// --config-path still picks the one on Windows.
+	if err := Run(Options{Dir: repo, Client: "opencode", ConfigPath: win}, testUI("")); err != nil {
+		t.Fatal(err)
+	}
+	if openCodeServers(t, win)["repo"] == nil {
+		t.Error("--config-path was ignored")
+	}
+}
