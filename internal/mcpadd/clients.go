@@ -46,6 +46,13 @@ type Client struct {
 	// in WSL; the desktop apps run on Windows.
 	ownHomeFirst bool
 
+	// packageDirs are the config folders of a packaged (MSIX) install, most
+	// preferred first, relative to the home folder and with glob patterns
+	// allowed. One that has anything in it is used even when it has no config
+	// yet and even when there is a config in files: the app doesn't read an
+	// older install's config, which stays behind when it is replaced.
+	packageDirs []string
+
 	// files are config files relative to the home folder, most preferred
 	// first; they may hold glob patterns. The first one that exists is used.
 	files []string
@@ -63,14 +70,20 @@ type Client struct {
 // Claude_pzs8sxrjxfjjc), so it is matched by pattern.
 var msixClaude = filepath.Join("AppData", "Local", "Packages", "*Claude_*", "LocalCache", "Roaming", "Claude")
 
+// claudeData matches the folder where newer packaged versions of Claude
+// Desktop keep their data instead, e.g. Claude-Data\claude_pzs8sxrjxfjjc.
+var claudeData = filepath.Join("AppData", "Local", "Claude-Data", "*[Cc]laude_*")
+
 var (
 	ClaudeDesktop = &Client{
-		ID:       "claude-desktop",
-		Name:     "Claude Desktop",
-		FileName: "claude_desktop_config.json",
-		Reload:   "Restart Claude Desktop",
+		ID:          "claude-desktop",
+		Name:        "Claude Desktop",
+		FileName:    "claude_desktop_config.json",
+		Reload:      "Restart Claude Desktop",
+		packageDirs: []string{claudeData, msixClaude},
 		files: []string{
 			filepath.Join("AppData", "Roaming", "Claude", "claude_desktop_config.json"),
+			filepath.Join(claudeData, "claude_desktop_config.json"),
 			filepath.Join(msixClaude, "claude_desktop_config.json"),
 			filepath.Join("Library", "Application Support", "Claude", "claude_desktop_config.json"),
 			filepath.Join(".config", "Claude", "claude_desktop_config.json"),
@@ -361,6 +374,9 @@ func (c *Client) Find() (string, bool) {
 
 func (c *Client) findIn(homes []string) (string, bool) {
 	for _, h := range homes {
+		if p, ok := c.findPackaged(h); ok {
+			return p, true
+		}
 		for _, f := range c.files {
 			for _, p := range expand(h, f) {
 				if fileExists(p) {
@@ -383,6 +399,55 @@ func (c *Client) findIn(homes []string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// findPackaged returns the config of a packaged install in home. Of several
+// folders matching one pattern, one that has a config comes first.
+func (c *Client) findPackaged(home string) (string, bool) {
+	for _, d := range c.packageDirs {
+		found := ""
+		for _, dir := range expand(home, d) {
+			p := filepath.Join(dir, c.FileName)
+			if fileExists(p) {
+				return p, true
+			}
+			// An empty folder isn't in use: Claude Desktop can make its new
+			// folder and still keep its data in the old one.
+			if entries, err := os.ReadDir(dir); err == nil && len(entries) > 0 && found == "" {
+				found = p
+			}
+		}
+		if found != "" {
+			return found, true
+		}
+	}
+	return "", false
+}
+
+// unusedConfigs returns the client's other config files next to the one at
+// path, in the same home folder: ones the app doesn't read. Empty for clients
+// without packageDirs, and when path is not the one Find picks.
+func (c *Client) unusedConfigs(path string) []string {
+	if len(c.packageDirs) == 0 {
+		return nil
+	}
+	if p, ok := c.Find(); !ok || p != path {
+		return nil
+	}
+	var out []string
+	for _, h := range searchHomes() {
+		if !strings.HasPrefix(path, h+string(filepath.Separator)) {
+			continue
+		}
+		for _, f := range c.files {
+			for _, p := range expand(h, f) {
+				if p != path && fileExists(p) && !sameDir(p, path) {
+					out = append(out, p)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // FindConfig returns the first existing Claude Desktop config.
