@@ -167,7 +167,7 @@ type listResult struct {
 	} `json:"tools"`
 }
 
-var allGroups = []string{"read", "write", "git", "go", "python"}
+var allGroups = []string{"read", "write", "git", "go", "python", "js"}
 
 func TestInitializeVersions(t *testing.T) {
 	c := start(t, t.TempDir(), []string{"read"})
@@ -265,8 +265,8 @@ func TestToolsList(t *testing.T) {
 		{[]string{"read"}, []string{"read_file", "list_directory", "search_content"}},
 		{[]string{"read", "git_read"}, []string{"read_file", "list_directory", "search_content", "git_status", "git_diff", "git_log"}},
 		{[]string{"git_read", "git"}, []string{"git_status", "git_diff", "git_log", "git_commit", "git_branch"}},
-		{allGroups, []string{"read_file", "list_directory", "search_content", "write_file", "edit_file",
-			"git_status", "git_diff", "git_log", "git_commit", "git_branch", "go_build", "go_test", "pytest"}},
+		{allGroups, []string{"read_file", "list_directory", "search_content", "write_file", "edit_file", "move_file", "delete_file",
+			"git_status", "git_diff", "git_log", "git_commit", "git_branch", "go_build", "go_test", "pytest", "js_test"}},
 		{nil, []string{}},
 	} {
 		c := start(t, t.TempDir(), tc.groups)

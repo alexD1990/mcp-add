@@ -475,7 +475,7 @@ func TestPytestToolAndVenvResolution(t *testing.T) {
 
 func TestCompleteGroups(t *testing.T) {
 	read := GroupTools("read")
-	write := GroupTools("write")
+	write := []string{"write_file", "edit_file"} // all that server.py had
 	gitAll := GroupTools("git")
 	gitV02 := []string{"git_status", "git_diff", "git_log", "git_commit"} // v0.2 without git_branch
 	gitReadOnly := []string{"git_status", "git_diff", "git_log"}
@@ -493,6 +493,7 @@ func TestCompleteGroups(t *testing.T) {
 		{withGitRead, "read,git_read,write", "my_tool"},
 		{[]string{"read_file", "list_directory"}, "", "read_file,list_directory"},
 		{[]string{"read_file"}, "", "read_file"},
+		{append(append([]string{}, write...), "delete_file"), "write", "delete_file"}, // the user's own
 	} {
 		g, rest := CompleteGroups(tc.names)
 		if strings.Join(g, ",") != tc.groups || strings.Join(rest, ",") != tc.rest {
@@ -513,7 +514,7 @@ func TestCompleteGroupsTreatsCustomPytestAsRest(t *testing.T) {
 	if !IsLegacyTool("read_file") || !IsLegacyTool("git_commit") || !IsLegacyTool("go_test") {
 		t.Error("expected legacy tools to return true from IsLegacyTool")
 	}
-	if IsLegacyTool("pytest") || IsLegacyTool("git_branch") || IsLegacyTool("custom_tool") {
+	if IsLegacyTool("pytest") || IsLegacyTool("move_file") || IsLegacyTool("delete_file") || IsLegacyTool("git_branch") || IsLegacyTool("custom_tool") {
 		t.Error("expected non-legacy tools to return false from IsLegacyTool")
 	}
 }
@@ -641,6 +642,8 @@ func TestDescriptionsMatchPython(t *testing.T) {
 		"search_content": "Recursively search files for query. Skips .git, .venv, dist, bin and similar.",
 		"write_file":     "Create or overwrite a file with content. Parent directories are created.",
 		"edit_file":      "Replace old_text with new_text in a file. old_text must occur exactly once.",
+		"move_file":      "Move or rename one file. Parent directories are created. Fails if the destination exists.",
+		"delete_file":    "Permanently delete one file. A file that is not committed to git can't be recovered.",
 		"git_status":     "Show git status (short format with branch).",
 		"git_diff":       "Show unstaged changes, or staged changes if staged=True.",
 		"git_log":        "Show the most recent commits.",
@@ -649,6 +652,7 @@ func TestDescriptionsMatchPython(t *testing.T) {
 		"go_build":       "Run 'go build ./...' in the repo.",
 		"go_test":        "Run 'go test ./...' in the repo.",
 		"pytest":         "Run pytest in the repo (uses project .venv/venv automatically if present).",
+		"js_test":        "Run the test script in package.json (with npm, pnpm, yarn or bun, whichever the project uses).",
 	}
 	for _, tool := range allTools {
 		if want[tool.Name] != tool.Description {

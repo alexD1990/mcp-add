@@ -6,7 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+
+	"github.com/alexD1990/mcp-add/internal/mcpserver"
 )
 
 type Options struct {
@@ -14,7 +17,7 @@ type Options struct {
 	Name       string // server name; default: directory name
 	Client     string // --client: "claude", "antigravity", "opencode", a comma list, or "all"
 	ConfigPath string // explicit client config file (needs a single client)
-	Write      bool   // also add write, edit and git tools (+ go/python tools if detected)
+	Write      bool   // also add write, edit and git tools (+ go/python/js tools if detected)
 	Verbose    bool   // status: list every tool under each server
 }
 
@@ -181,6 +184,9 @@ func Run(opts Options, u *UI) error {
 		if hasPythonProject(dir) {
 			groups = addGroups(groups, "python")
 		}
+		if mcpserver.HasJSTests(dir) {
+			groups = addGroups(groups, "js")
+		}
 	}
 
 	upgraded := l.UsesPython()
@@ -222,6 +228,9 @@ func Run(opts Options, u *UI) error {
 		u.Printf("  %-18s %s\n", t.c.Name+":", u.Dim(t.path))
 	}
 	u.Printf("  %-18s %s\n", "Server:", u.Dim("mcp serve (built in, no Python needed)"))
+	if note := accessNote(groups); note != "" {
+		u.Printf("  %s\n", note)
+	}
 	if upgraded {
 		u.Printf("\n%s Switched from .mcp/server.py to the built-in server. The old file is kept as\n  .mcp/server.py.old in case you changed it.\n", u.Green("✓"))
 		if len(alsoUpdated) > 0 {
@@ -230,6 +239,21 @@ func Run(opts Options, u *UI) error {
 	}
 	u.nextSteps(done, name)
 	return nil
+}
+
+// accessNote says what the AI can now do beyond reading.
+func accessNote(groups []string) string {
+	write := slices.Contains(groups, "write")
+	runs := slices.ContainsFunc(groups, func(g string) bool { return g == "go" || g == "python" || g == "js" })
+	switch {
+	case write && runs:
+		return "The AI can now change files and run this project's tests."
+	case write:
+		return "The AI can now change files."
+	case runs:
+		return "The AI can now run this project's tests."
+	}
+	return ""
 }
 
 // addPython registers a server.py that stays on Python because the built-in

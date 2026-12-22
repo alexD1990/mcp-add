@@ -16,13 +16,21 @@ import (
 	"github.com/alexD1990/mcp-add/internal/mcpserver"
 )
 
+// legacyGroupTools are the tools a server.py from mcp 0.2 had in group.
+func legacyGroupTools(group string) []string {
+	if group == "write" {
+		return []string{"write_file", "edit_file"}
+	}
+	return mcpserver.GroupTools(group)
+}
+
 // legacyPy is a .mcp/server.py like older versions of mcp add wrote, with
 // the tools of groups (only the parts mcp reads from it).
 func legacyPy(groups ...string) string {
 	var b strings.Builder
 	b.WriteString("from mcp.server.fastmcp import FastMCP\n\nmcp = FastMCP(\"x\")\n")
 	for _, g := range groups {
-		for _, tool := range mcpserver.GroupTools(g) {
+		for _, tool := range legacyGroupTools(g) {
 			fmt.Fprintf(&b, "\n\n@mcp.tool()\ndef %s() -> str:\n    return ''\n", tool)
 		}
 	}
@@ -131,7 +139,7 @@ func TestServeOldPythonServer(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	want := "read_file,list_directory,search_content,write_file,edit_file,git_status,git_diff,git_log,git_commit,git_branch"
+	want := "read_file,list_directory,search_content,write_file,edit_file,move_file,delete_file,git_status,git_diff,git_log,git_commit,git_branch"
 	if got := strings.Join(toolNames(t, res["2"]), ","); got != want {
 		t.Errorf("tools from server.py: %s", got)
 	}

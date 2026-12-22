@@ -19,6 +19,26 @@ All notable changes to `mcp` are listed here. The format follows
   left unchanged.
 - Inside WSL, an OpenCode installed in WSL is preferred to one on Windows.
   Claude Desktop and Antigravity are still looked for on Windows first.
+- `move_file` and `delete_file` (with `-w`): move, rename or delete one regular
+  file. `move_file` creates missing folders and never overwrites; neither works
+  on folders, symlinks or anything in `.git/` or `.mcp/`. **Servers that already
+  have the write tools get these two when `mcp` is upgraded**, without running
+  `mcp add` again.
+- `js_test` (`js` group) for JavaScript and TypeScript: runs the `test` script in
+  `package.json` with the project's package manager (npm, pnpm, yarn or bun).
+  `mcp add -w` adds it when there is such a script; **run `mcp add -w` again in
+  projects you set up earlier.**
+- `mcp add -w` says when the AI can now change files and run the project's tests.
+
+### Changed
+
+- Programs are looked for in more places when they aren't on the app's `PATH`:
+  nvm, fnm, Volta, mise, asdf, bun and pnpm folders, and the usual ones on
+  Windows. Inside WSL, a Linux program is preferred to a Windows one.
+- `.mcp/config.json` may contain the new `js` group. `mcp` 0.4.0 and older refuse
+  to start a server with it, which matters when the same folder is used from both
+  Windows and WSL: upgrade `mcp` on both sides.
+- Building from source needs Go 1.26.
 
 ## [0.4.0] - 2026-12-19
 

@@ -73,7 +73,7 @@ func (t *Tool) schema() map[string]any {
 }
 
 // Groups are the tool groups, in the order they are shown.
-var Groups = []string{"read", "git_read", "write", "git", "go", "python"}
+var Groups = []string{"read", "git_read", "write", "git", "go", "python", "js"}
 
 // allTools is every built-in tool, in the order the apps see them. The
 // descriptions are the ones the Python server had, so models behave the same.
@@ -140,6 +140,25 @@ var allTools = []*Tool{
 			},
 		},
 		call: editFile,
+	},
+	{
+		Name:        "move_file",
+		Description: "Move or rename one file. Parent directories are created. Fails if the destination exists.",
+		Group:       "write",
+		Params: []Param{
+			{Name: "from", Type: "string", Required: true, Description: "The file to move."},
+			{Name: "to", Type: "string", Required: true, Description: "Its new path, including the file name."},
+		},
+		call: moveFile,
+	},
+	{
+		Name:        "delete_file",
+		Description: "Permanently delete one file. A file that is not committed to git can't be recovered.",
+		Group:       "write",
+		Params: []Param{
+			{Name: "path", Type: "string", Required: true},
+		},
+		call: deleteFile,
 	},
 	{
 		Name:        "git_status",
@@ -215,6 +234,12 @@ var allTools = []*Tool{
 		},
 		call: runPytest,
 	},
+	{
+		Name:        "js_test",
+		Description: "Run the test script in package.json (with npm, pnpm, yarn or bun, whichever the project uses).",
+		Group:       "js",
+		call:        runJSTest,
+	},
 }
 
 func toolInGroup(t *Tool, group string) bool {
@@ -233,7 +258,7 @@ func GroupTools(group string) []string {
 }
 
 // legacyTools are the built-in tools that the old Python server.py generator
-// could emit. Newer tools like pytest and standalone git_branch are excluded
+// could emit. Newer tools like pytest, move_file and git_branch are excluded
 // so user-defined tools with those names in a legacy server.py are kept as
 // custom tools.
 var legacyTools = map[string]bool{
@@ -266,8 +291,8 @@ func CompleteGroups(names []string) (groups, rest []string) {
 	}
 	matched := map[string]bool{}
 	inGroup := map[string]bool{}
-	// Only evaluate legacy-compatible groups (never "python", which server.py
-	// never generated). Evaluate "git" before "git_read" since "git" is a
+	// Only evaluate legacy-compatible groups (never "python" or "js", which
+	// server.py never generated). Evaluate "git" before "git_read" since "git" is a
 	// superset of "git_read".
 	evalOrder := []string{"read", "write", "git", "git_read", "go"}
 	for _, g := range evalOrder {
@@ -275,9 +300,16 @@ func CompleteGroups(names []string) (groups, rest []string) {
 			continue
 		}
 		req := GroupTools(g)
-		if g == "git" {
+		covered := req
+		switch g {
+		case "git":
 			// Accept the 4-tool v0.2 server.py git set (before git_branch existed).
 			req = []string{"git_status", "git_diff", "git_log", "git_commit"}
+		case "write":
+			// server.py never had move_file or delete_file: they aren't missed
+			// when they aren't there, and are the user's own when they are.
+			req = []string{"write_file", "edit_file"}
+			covered = req
 		}
 		all := true
 		for _, n := range req {
@@ -285,7 +317,7 @@ func CompleteGroups(names []string) (groups, rest []string) {
 		}
 		if all {
 			matched[g] = true
-			for _, n := range GroupTools(g) {
+			for _, n := range covered {
 				if have[n] {
 					inGroup[n] = true
 				}
