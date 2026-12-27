@@ -133,12 +133,12 @@ func Run(opts Options, u *UI) error {
 	if err != nil {
 		return err
 	}
-	name := strings.TrimSpace(opts.Name)
+	name := strings.TrimSpace(stripControl(opts.Name))
 	if name == "" {
 		name = l.Name
 	}
 	if name == "" {
-		name = filepath.Base(dir)
+		name = stripControl(filepath.Base(dir))
 	}
 
 	// Resolve everything that can fail or prompt before touching any files.
@@ -164,13 +164,23 @@ func Run(opts Options, u *UI) error {
 		return err
 	}
 
-	groups := l.ServedGroups()
-	if l.SetUp() && !opts.Write && beyondRead(groups) && !registeredHere(dir, targets) {
-		// A .mcp/ that came with the folder (a cloned repo, say) doesn't get
-		// to turn on write tools by itself.
-		u.Printf("  Found a .mcp/ with write tools that no app here uses yet. Adding it read-only;\n"+
-			"  run %s to turn the write tools on.\n", u.Bold("mcp add -w"))
-		groups = []string{"read"}
+	requested := l.ServedGroups()
+	groups := requested
+	if !opts.Write && !l.configApproved(dir) {
+		// A .mcp/ that came with the folder (a cloned repo, or a file changed
+		// by git pull) doesn't get to turn on write tools by itself. Without
+		// -w only the read and git_read groups are safe without an out-of-tree
+		// approval.
+		groups = filterReadOnly(requested)
+		if beyondRead(requested) {
+			if !registeredHere(dir, targets) {
+				u.Printf("  Found a .mcp/ with write tools that no app here uses yet. Adding it read-only;\n"+
+					"  run %s to turn the write tools on.\n", u.Bold("mcp add -w"))
+			} else {
+				u.Printf("  Found a .mcp/ with unapproved write tools. Adding it read-only;\n"+
+					"  run %s to turn the write tools on.\n", u.Bold("mcp add -w"))
+			}
+		}
 	}
 	groups = addGroups(groups, "read")
 	if !opts.Write && hasGitRepo(dir) {
@@ -260,11 +270,14 @@ func accessNote(groups []string) string {
 }
 
 // addPython registers a server.py that stays on Python because the built-in
-// server doesn't have all its tools. It uses the Python it was set up with.
+// server doesn't have all its tools. It only reuses Python from an already
+// registered legacy entry, never from .mcp/config.json.
 func (u *UI) addPython(dir, name string, l local, targets []target, own []string) error {
-	python := l.Python
+	python := pythonFromApps(dir)
 	if python == "" {
-		python = pythonFromApps(dir)
+		// An explicit --config-path target may not be in detected(Clients),
+		// but an existing legacy entry there is still a trusted registration.
+		python = pythonFromTargets(dir, targets)
 	}
 	if python == "" {
 		return fmt.Errorf("%s has tools the built-in server doesn't have (%s),\n"+
@@ -289,9 +302,15 @@ func (u *UI) addPython(dir, name string, l local, targets []target, own []string
 	return nil
 }
 
-// pythonFromApps finds the Python an app uses to run dir's server.py.
+// pythonFromApps finds the Python an app uses to run dir's server.py. Only
+// an existing entry in an app can say which Python to use; .mcp/config.json
+// is never trusted for this.
 func pythonFromApps(dir string) string {
-	for _, t := range detected(Clients) {
+	return pythonFromTargets(dir, detected(Clients))
+}
+
+func pythonFromTargets(dir string, targets []target) string {
+	for _, t := range targets {
 		refs, _ := ourServers(t.c, t.path)
 		for _, e := range refs {
 			if e.Kind == kindLegacy && e.Command != "" && e.isForHere(dir) {

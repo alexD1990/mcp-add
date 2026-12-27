@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -25,9 +26,83 @@ type local struct {
 	V1        bool     // ... in the old format, written with a server.py
 	Name      string   // server name, if the config says
 	Groups    []string // tool groups (version 2)
-	Python    string   // version 1: the Python it was set up with
+	Python    string   // never read from .mcp/config.json; kept empty
 	Script    string   // contents of .mcp/server.py, if there is one
 	HasScript bool
+
+	configData []byte // exact bytes of .mcp/config.json, for approval checks
+}
+
+const maxLocalFile = 64 << 10
+
+// checkMCPDir checks dir/.mcp without following symlinks.
+func checkMCPDir(dir string) (bool, error) {
+	path := mcpDir(dir)
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		return true, fmt.Errorf("%s must not be a symlink", path)
+	}
+	if !fi.IsDir() {
+		return true, fmt.Errorf("%s is not a directory", path)
+	}
+	return true, nil
+}
+
+// readLocalRegular reads path when it is a regular file, refusing symlinks and
+// files over maxLocalFile.
+func readLocalRegular(path string) ([]byte, bool, error) {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		return nil, true, fmt.Errorf("%s must not be a symlink", path)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, true, fmt.Errorf("%s is not a regular file", path)
+	}
+	if fi.Size() > maxLocalFile {
+		return nil, true, fmt.Errorf("%s is over 64 KiB", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, true, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxLocalFile+1))
+	if err != nil {
+		return nil, true, err
+	}
+	if len(data) > maxLocalFile {
+		return nil, true, fmt.Errorf("%s is over 64 KiB", path)
+	}
+	return data, true, nil
+}
+
+// checkLocalFiles refuses symlinks on the files mcp manages in dir/.mcp/.
+func checkLocalFiles(dir string, paths ...string) error {
+	for _, path := range paths {
+		fi, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s must not be a symlink", path)
+		}
+	}
+	return nil
 }
 
 // readLocal reads dir/.mcp/. Missing files are fine.
@@ -36,10 +111,16 @@ type local struct {
 //	version 1: {"version": "1.0", "servers": {"repo": {"command": python, "args": [server.py]}}}
 func readLocal(dir string) (local, error) {
 	var l local
-	data, err := os.ReadFile(localConfig(dir))
-	switch {
-	case err == nil:
+	if _, err := checkMCPDir(dir); err != nil {
+		return l, err
+	}
+	data, hasConfig, err := readLocalRegular(localConfig(dir))
+	if err != nil {
+		return l, err
+	}
+	if hasConfig {
 		l.HasConfig = true
+		l.configData = data
 		var cfg struct {
 			Name    string                     `json:"name"`
 			Groups  *[]string                  `json:"groups"`
@@ -50,27 +131,25 @@ func readLocal(dir string) (local, error) {
 				return l, fmt.Errorf("could not read %s: %v", localConfig(dir), err)
 			}
 		}
-		l.Name = cfg.Name
+		l.Name = stripControl(cfg.Name)
 		if cfg.Groups != nil {
 			l.Groups = *cfg.Groups
 		} else {
 			l.V1 = true
-			for name, raw := range cfg.Servers {
-				var s struct {
-					Command string `json:"command"`
-				}
-				if json.Unmarshal(raw, &s) == nil && len(cfg.Servers) == 1 {
-					l.Name, l.Python = name, s.Command
+			if len(cfg.Servers) == 1 {
+				for name := range cfg.Servers {
+					// The old config named the Python command; never trust it.
+					l.Name = stripControl(name)
 				}
 			}
 		}
-	case !errors.Is(err, fs.ErrNotExist):
+	}
+	src, hasScript, err := readLocalRegular(localScript(dir))
+	if err != nil {
 		return l, err
 	}
-	if src, err := os.ReadFile(localScript(dir)); err == nil {
+	if hasScript {
 		l.Script, l.HasScript = string(src), true
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return l, err
 	}
 	return l, nil
 }
@@ -91,16 +170,58 @@ func (l local) ServedGroups() []string {
 	return g
 }
 
-// writeLocal writes dir/.mcp/config.json in version 2.
+// writeLocal writes dir/.mcp/config.json in version 2 and records the
+// approved config outside the repository.
 func writeLocal(dir, name string, groups []string) error {
+	if _, err := checkMCPDir(dir); err != nil {
+		return err
+	}
+	if err := checkLocalFiles(dir, localConfig(dir)); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(mcpDir(dir), 0o755); err != nil {
 		return fmt.Errorf("could not create .mcp directory: %w", err)
 	}
+	if _, err := checkMCPDir(dir); err != nil {
+		return err
+	}
+	if err := checkLocalFiles(dir, localConfig(dir)); err != nil {
+		return err
+	}
 	cfg := map[string]any{"version": 2, "name": name, "groups": sortGroups(groups)}
-	if err := writeJSONAtomic(localConfig(dir), cfg); err != nil {
+	path := localConfig(dir)
+	if err := writeJSONAtomicNoFollow(path, cfg); err != nil {
 		return fmt.Errorf("could not write .mcp/config.json: %w", err)
 	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := setConfigApproval(dir, data); err != nil {
+		return fmt.Errorf("could not record approval for .mcp/config.json: %w", err)
+	}
 	return nil
+}
+
+// filterReadOnly keeps only the read and git_read groups.
+func filterReadOnly(groups []string) []string {
+	out := []string{}
+	for _, g := range groups {
+		if (g == "read" || g == "git_read") && !slices.Contains(out, g) {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// configApproved reports whether the current .mcp/config.json bytes match the
+// out-of-tree approval for dir.
+func (l local) configApproved(dir string) bool {
+	if !l.HasConfig || l.V1 {
+		return false
+	}
+	ok, err := isConfigApproved(dir, l.configData)
+	return err == nil && ok
 }
 
 // ── groups ───────────────────────────────────────────────────────────────────
@@ -187,9 +308,18 @@ func classifyLegacy(serverPy string) (groups, lost []string, kind legacyKind) {
 // retireScript moves .mcp/server.py aside as server.py.old, so changes made
 // to it by hand aren't lost, and removes Python's cache.
 func retireScript(dir string) error {
-	_ = os.Remove(oldScript(dir))
-	if err := os.Rename(localScript(dir), oldScript(dir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	exists, err := checkMCPDir(dir)
+	if err != nil {
 		return err
+	}
+	if exists {
+		if err := checkLocalFiles(dir, localScript(dir), oldScript(dir)); err != nil {
+			return err
+		}
+		_ = os.Remove(oldScript(dir))
+		if err := os.Rename(localScript(dir), oldScript(dir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 	return os.RemoveAll(filepath.Join(mcpDir(dir), "__pycache__"))
 }

@@ -10,8 +10,10 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
+	"unicode"
 
 	"github.com/alexD1990/mcp-add/internal/mcpadd"
 	"github.com/alexD1990/mcp-add/internal/mcpserver"
@@ -78,16 +80,94 @@ func runServe(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 	return 0
 }
 
+const maxServeConfigFile = 64 << 10
+
+// readServeFile reads a regular .mcp file without following symlinks and
+// refuses oversized files.
+func readServeFile(path string) ([]byte, bool, error) {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, true, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return nil, true, fmt.Errorf("%s must not be a symlink", path)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, true, fmt.Errorf("%s is not a regular file", path)
+	}
+	if fi.Size() > maxServeConfigFile {
+		return nil, true, fmt.Errorf("%s is over 64 KiB", path)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, true, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxServeConfigFile+1))
+	if err != nil {
+		return nil, true, err
+	}
+	if len(data) > maxServeConfigFile {
+		return nil, true, fmt.Errorf("%s is over 64 KiB", path)
+	}
+	return data, true, nil
+}
+
+func stripControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func groupsBeyondRead(groups []string) bool {
+	for _, g := range groups {
+		if g != "read" && g != "git_read" {
+			return true
+		}
+	}
+	return false
+}
+
+func readOnlyGroups(groups []string) []string {
+	out := []string{}
+	for _, g := range groups {
+		if (g == "read" || g == "git_read") && !slices.Contains(out, g) {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+func validateGroups(groups []string) error {
+	for _, g := range groups {
+		if !slices.Contains(mcpserver.Groups, g) {
+			return fmt.Errorf("unknown tool group %q (known: %s)", g, strings.Join(mcpserver.Groups, ", "))
+		}
+	}
+	return nil
+}
+
 // serveConfig reads the server name and tool groups for dir from
 // .mcp/config.json: {"version": 2, "name": ..., "groups": [...]}. A folder
 // set up by an older mcp add has no groups there; then they are the complete
 // groups of tools in its .mcp/server.py.
 func serveConfig(dir string, log io.Writer) (name string, groups []string, err error) {
 	name = filepath.Base(dir)
+	if fi, err := os.Lstat(filepath.Join(dir, ".mcp")); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return "", nil, fmt.Errorf("%s must not be a symlink", filepath.Join(dir, ".mcp"))
+	}
 	cfgPath := filepath.Join(dir, ".mcp", "config.json")
-	data, err := os.ReadFile(cfgPath)
+	data, hasCfg, err := readServeFile(cfgPath)
 	switch {
-	case err == nil:
+	case err != nil:
+		return "", nil, err
+	case hasCfg:
 		var cfg struct {
 			Name    string          `json:"name"`
 			Groups  *[]string       `json:"groups"`
@@ -98,28 +178,45 @@ func serveConfig(dir string, log io.Writer) (name string, groups []string, err e
 			return "", nil, fmt.Errorf("could not read %s: %v", cfgPath, err)
 		}
 		if cfg.Name != "" {
-			name = cfg.Name
+			name = stripControl(cfg.Name)
 		} else if len(cfg.Servers) == 1 {
 			for n := range cfg.Servers {
-				name = n
+				name = stripControl(n)
 			}
 		}
 		if cfg.Groups != nil {
-			return name, *cfg.Groups, nil
+			groups := *cfg.Groups
+			if err := validateGroups(groups); err != nil {
+				return "", nil, err
+			}
+			if groupsBeyondRead(groups) {
+				ok, aerr := mcpadd.ConfigApproved(dir, data)
+				switch {
+				case aerr != nil:
+					fmt.Fprintf(log, "mcp serve: warning: could not verify approval for .mcp/config.json: %v; restricting to read/git_read\n", aerr)
+					groups = readOnlyGroups(groups)
+				case !ok:
+					fmt.Fprintf(log, "mcp serve: warning: unapproved tool groups in .mcp/config.json; restricting to read/git_read\n")
+					groups = readOnlyGroups(groups)
+				}
+			}
+			return name, groups, nil
 		}
-	case !errors.Is(err, fs.ErrNotExist):
-		return "", nil, err
 	}
 
 	pyPath := filepath.Join(dir, ".mcp", "server.py")
-	src, err := os.ReadFile(pyPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil, fmt.Errorf("no server set up in %s (no .mcp/config.json). Run mcp add there first", dir)
-	}
+	src, hasPy, err := readServeFile(pyPath)
 	if err != nil {
 		return "", nil, err
 	}
+	if !hasPy {
+		return "", nil, fmt.Errorf("no server set up in %s (no .mcp/config.json). Run mcp add there first", dir)
+	}
 	groups, rest := mcpserver.CompleteGroups(mcpadd.ParseTools(string(src)))
+	if groupsBeyondRead(groups) {
+		fmt.Fprintf(log, "mcp serve: warning: unapproved tool groups in .mcp/server.py; restricting to read/git_read\n")
+		groups = readOnlyGroups(groups)
+	}
 	fmt.Fprintf(log, "mcp serve: no groups in .mcp/config.json; using the tools in .mcp/server.py\n")
 	if len(rest) > 0 {
 		fmt.Fprintf(log, "mcp serve: left out (not built in, or part of an incomplete group): %s\n", strings.Join(rest, ", "))

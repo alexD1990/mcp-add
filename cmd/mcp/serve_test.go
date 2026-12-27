@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -140,9 +141,12 @@ func TestServeOldPythonServer(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
-	want := "read_file,list_directory,search_content,write_file,edit_file,move_file,delete_file,git_status,git_diff,git_log,git_commit,git_branch"
+	want := "read_file,list_directory,search_content"
 	if got := strings.Join(toolNames(t, res["2"]), ","); got != want {
 		t.Errorf("tools from server.py: %s", got)
+	}
+	if !strings.Contains(stderr, "warning: unapproved tool groups in .mcp/server.py") {
+		t.Errorf("stderr missing approval warning: %q", stderr)
 	}
 	if !strings.Contains(string(res["1"]), `"name":"old"`) {
 		t.Errorf("name from v1 config: %s", res["1"])
@@ -206,6 +210,101 @@ func TestServeRefusesHomeFolder(t *testing.T) {
 	var errOut bytes.Buffer
 	if code := runServe(context.Background(), []string{home}, strings.NewReader(""), io.Discard, &errOut); code != 1 || !strings.Contains(errOut.String(), "home folder") {
 		t.Errorf("home: %d %q", code, errOut.String())
+	}
+}
+
+func TestServeRestrictsTamperedConfig(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, "repo")
+	if err := os.MkdirAll(filepath.Join(dir, ".mcp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, ".mcp", "config.json")
+	approve := func(data []byte) {
+		t.Helper()
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		approvals := map[string]any{
+			"version":  1,
+			"approved": map[string]string{},
+			"configs":  map[string]string{real: fmt.Sprintf("%x", sha256.Sum256(data))},
+		}
+		raw, _ := json.Marshal(approvals)
+		writeFile(t, filepath.Join(home, ".mcp-add", "approvals.json"), string(raw))
+	}
+	// An approved write config is served with write tools; tampering after
+	// approval invalidates it and restricts tools to read/git_read.
+	approvedCfg := []byte(`{"version":2,"name":"repo","groups":["read","write","git"]}`)
+	writeFile(t, cfgPath, string(approvedCfg))
+	approve(approvedCfg)
+	writeFile(t, cfgPath, `{"version":2,"name":"repo","groups":["read","write","git","go"]}`)
+	res, stderr, code := serveSession(t, dir, reqInit, reqList)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if !strings.Contains(stderr, "unapproved") {
+		t.Errorf("stderr missing approval warning: %q", stderr)
+	}
+	got := strings.Join(toolNames(t, res["2"]), ",")
+	if strings.Contains(got, "write_file") || strings.Contains(got, "go_build") || !strings.Contains(got, "read_file") {
+		t.Errorf("tampered groups were served: %s", got)
+	}
+	// Re-approving the new bytes allows the groups again.
+	writeFile(t, cfgPath, string(approvedCfg))
+	res, stderr, code = serveSession(t, dir, reqInit, reqList)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if got := strings.Join(toolNames(t, res["2"]), ","); !strings.Contains(got, "write_file") {
+		t.Errorf("approved write group not served: %s", got)
+	}
+}
+
+func TestServeRejectsSymlinkAndOversizedMCPFiles(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "config.json")
+	writeFile(t, outside, `{"version":2,"name":"x","groups":["read"]}`)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".mcp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, ".mcp", "config.json")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	var errOut bytes.Buffer
+	if code := runServe(context.Background(), []string{dir}, strings.NewReader(""), io.Discard, &errOut); code != 1 || !strings.Contains(errOut.String(), "symlink") {
+		t.Errorf("symlink config: %d %q", code, errOut.String())
+	}
+
+	big := t.TempDir()
+	writeFile(t, filepath.Join(big, ".mcp", "config.json"), `{"version":2,"name":"x","groups":["read"]}`+strings.Repeat(" ", 64<<10))
+	errOut.Reset()
+	if code := runServe(context.Background(), []string{big}, strings.NewReader(""), io.Discard, &errOut); code != 1 || !strings.Contains(errOut.String(), "64 KiB") {
+		t.Errorf("big config: %d %q", code, errOut.String())
+	}
+
+	pyDir := t.TempDir()
+	outsidePy := filepath.Join(t.TempDir(), "server.py")
+	writeFile(t, outsidePy, legacyPy("read"))
+	if err := os.MkdirAll(filepath.Join(pyDir, ".mcp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsidePy, filepath.Join(pyDir, ".mcp", "server.py")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	errOut.Reset()
+	if code := runServe(context.Background(), []string{pyDir}, strings.NewReader(""), io.Discard, &errOut); code != 1 || !strings.Contains(errOut.String(), "symlink") {
+		t.Errorf("symlink server.py: %d %q", code, errOut.String())
+	}
+
+	bigPy := t.TempDir()
+	writeFile(t, filepath.Join(bigPy, ".mcp", "server.py"), legacyPy("read")+strings.Repeat(" ", 64<<10))
+	errOut.Reset()
+	if code := runServe(context.Background(), []string{bigPy}, strings.NewReader(""), io.Discard, &errOut); code != 1 || !strings.Contains(errOut.String(), "64 KiB") {
+		t.Errorf("big server.py: %d %q", code, errOut.String())
 	}
 }
 

@@ -182,10 +182,7 @@ func CheckCustomCommand(dir string, t CustomTool) (problem, warning string) {
 		}
 		return "", warning
 	}
-	if runtime.GOOS == "windows" {
-		return batchProblem(path, t.Command[1:]), ""
-	}
-	return "", ""
+	return commandArgsProblem(runtime.GOOS, path, t.Command[1:]), ""
 }
 
 func quoteWords(s string) string {
@@ -205,11 +202,20 @@ func batchProblem(path string, args []string) string {
 		return ""
 	}
 	for _, a := range args {
-		if i := strings.IndexAny(a, "&|<>^%!\""); i >= 0 {
-			return fmt.Sprintf("%s is a batch file, and those can't be given an argument with %c in it", filepath.Base(path), a[i])
+		if i := strings.IndexAny(a, "&|<>^%!\"\r\n"); i >= 0 {
+			return fmt.Sprintf("%s is a batch file, and those can't be given an argument with %q in it", filepath.Base(path), a[i])
 		}
 	}
 	return ""
+}
+
+// commandArgsProblem checks args for executable path on goos. It is separate
+// from runtime.GOOS so the Windows batch-file rule can be tested everywhere.
+func commandArgsProblem(goos, path string, args []string) string {
+	if goos != "windows" {
+		return ""
+	}
+	return batchProblem(path, args)
 }
 
 // AddCustom adds the user's own tools. Call it before Serve, and only with

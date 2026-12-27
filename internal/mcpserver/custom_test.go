@@ -95,6 +95,11 @@ func TestBatchProblem(t *testing.T) {
 		{`C:\x\npm.CMD`, []string{"%PATH%"}, false},
 		{`C:\x\a.bat`, []string{`a"b`}, false},
 		{`C:\x\a.bat. `, []string{`a|b`}, false},
+		{`C:\x\a.bat`, []string{"a\rb"}, false},
+		{`C:\x\a.bat`, []string{"a\nb"}, false},
+		{`C:\x\a.bat`, []string{"a^b"}, false},
+		{`C:\x\a.bat`, []string{"a>b"}, false},
+		{`C:\x\a.bat`, []string{"a!b"}, false},
 		{`C:\x\a.exe`, []string{"a&b", "%PATH%"}, true},
 	} {
 		if got := batchProblem(c.path, c.args); (got == "") != c.ok {

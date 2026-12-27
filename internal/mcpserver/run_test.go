@@ -272,6 +272,54 @@ func TestGitCommitRefusals(t *testing.T) {
 	}
 }
 
+func TestRunToRejectsBatchArgumentsOnWindows(t *testing.T) {
+	if got := commandArgsProblem("windows", `C:\bin\npm.cmd`, []string{"run", "lint"}); got != "" {
+		t.Errorf("safe args refused: %q", got)
+	}
+	for _, arg := range []string{"a&b", "a|b", "a<b", "a>b", "a^b", "a%b", "a!b", `a"b`, "a\rb", "a\nb"} {
+		if got := commandArgsProblem("windows", `C:\bin\npm.cmd`, []string{arg}); got == "" {
+			t.Errorf("argument %q was not refused for .cmd", arg)
+		}
+		if got := commandArgsProblem("windows", `C:\bin\tool.bat`, []string{arg}); got == "" {
+			t.Errorf("argument %q was not refused for .bat", arg)
+		}
+	}
+	if got := commandArgsProblem("windows", `C:\bin\tool.exe`, []string{"a&b"}); got != "" {
+		t.Errorf("regular exe refused: %q", got)
+	}
+	if got := commandArgsProblem("linux", `C:\bin\npm.cmd`, []string{"a&b"}); got != "" {
+		t.Errorf("non-Windows refused: %q", got)
+	}
+}
+
+func TestGitCommitAndBranchDeleteIgnoreHooks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses shell hook scripts")
+	}
+	dir := gitRepo(t)
+	gitOut(t, dir, "branch", "old")
+	hooks := filepath.Join(dir, ".git", "hooks")
+	for _, name := range []string{"pre-commit", "reference-transaction"} {
+		hook := filepath.Join(hooks, name)
+		if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := start(t, dir, allGroups)
+	writeFiles(t, dir, map[string]string{"a.txt": "a\n"})
+	text, isErr := c.call("git_commit", map[string]any{"message": "no hook", "paths": []string{"a.txt"}})
+	if isErr || strings.HasPrefix(text, "exit code") {
+		t.Fatalf("git_commit ran a repo hook: %q (err=%v)", text, isErr)
+	}
+	text, isErr = c.call("git_branch", map[string]any{"action": "delete", "name": "old"})
+	if isErr || strings.HasPrefix(text, "exit code") {
+		t.Fatalf("git_branch delete ran a repo hook: %q (err=%v)", text, isErr)
+	}
+	if branches := gitOut(t, dir, "branch", "--list", "old"); branches != "" {
+		t.Errorf("branch old not deleted: %q", branches)
+	}
+}
+
 func TestRunErrors(t *testing.T) {
 	dir := t.TempDir()
 	s, err := New(dir, "x", "v", nil, nil)

@@ -124,7 +124,11 @@ func (s *Server) runLimit() int {
 // runTo runs args with its output going to stdout and stderr. text is called
 // when the command is done, to get the output to return.
 func (s *Server) runTo(ctx context.Context, timeout time.Duration, env []string, stdout, stderr io.Writer, text func() string, args ...string) Result {
-	cmd := exec.CommandContext(ctx, lookPath(args[0]), args[1:]...)
+	program := lookPath(args[0])
+	if problem := commandArgsProblem(runtime.GOOS, program, args[1:]); problem != "" {
+		return errorf("Error: %s", problem)
+	}
+	cmd := exec.CommandContext(ctx, program, args[1:]...)
 	cmd.Dir = s.base
 	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), env...)
 	cmd.Stdout, cmd.Stderr = stdout, stderr // stdin is the null device, never ours
@@ -324,13 +328,13 @@ func gitCommit(ctx context.Context, s *Server, args json.RawMessage) Result {
 	// Literal pathspecs: "*.json" or ":(top)" are names, not patterns that
 	// could pick up .mcp/ or other files the check above never saw.
 	litEnv := []string{"GIT_LITERAL_PATHSPECS=1"}
-	added := s.runLocked(ctx, gitTimeout, litEnv, append([]string{"git", "-c", "core.fsmonitor=false", "add", "--"}, rels...)...)
+	added := s.runLocked(ctx, gitTimeout, litEnv, append([]string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "add", "--"}, rels...)...)
 	if added.IsError || strings.HasPrefix(added.Text, "exit code") {
 		return added
 	}
 	// --only commits exclusively rels, leaving any other files the user had
 	// already staged in the index untouched.
-	return s.runLocked(ctx, gitTimeout, litEnv, append([]string{"git", "-c", "core.fsmonitor=false", "commit", "--only", "-m", a.Message, "--"}, rels...)...)
+	return s.runLocked(ctx, gitTimeout, litEnv, append([]string{"git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull, "commit", "--only", "-m", a.Message, "--"}, rels...)...)
 }
 
 // ensureGitTopLevel verifies that the server folder is the root of the git
@@ -463,7 +467,7 @@ func gitBranch(ctx context.Context, s *Server, args json.RawMessage) Result {
 		if msg := ensureGitTopLevel(ctx, s); msg != "" {
 			return errorf("%s", msg)
 		}
-		return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "branch", "-d", a.Name)
+		return s.runLocked(ctx, gitTimeout, nil, "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath="+os.DevNull, "branch", "-d", a.Name)
 	default:
 		return errorf("Error: invalid action %q (want list, switch, create or delete)", a.Action)
 	}
