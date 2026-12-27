@@ -27,6 +27,47 @@ var skipDirs = map[string]bool{
 
 var errSearchLimit = errors.New("search output limit reached")
 
+// secretFileName reports whether name is a secret file that read_file and
+// search_content must not expose.
+func secretFileName(name string) bool {
+	n := strings.ToLower(strings.TrimRight(name, ". "))
+	if n == ".env" {
+		return true
+	}
+	if strings.HasPrefix(n, ".env.") {
+		switch n {
+		case ".env.example", ".env.sample", ".env.template":
+			return false
+		}
+		return true
+	}
+	switch n {
+	case "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+		".npmrc", ".netrc", ".pypirc", "credentials.json":
+		return true
+	}
+	switch path.Ext(n) {
+	case ".pem", ".key", ".p12", ".pfx":
+		return true
+	}
+	return false
+}
+
+// secretPath reports whether rel names a .git file or a secret file.
+func secretPath(rel string) bool {
+	parts := strings.Split(rel, "/")
+	for _, part := range parts {
+		p := strings.TrimRight(part, ". ")
+		if strings.EqualFold(p, ".git") {
+			return true
+		}
+	}
+	if len(parts) == 0 {
+		return false
+	}
+	return secretFileName(parts[len(parts)-1])
+}
+
 func (s *Server) fileLimit() int64 {
 	if s.maxFileBytes > 0 {
 		return s.maxFileBytes
@@ -244,6 +285,9 @@ func readFile(_ context.Context, s *Server, args json.RawMessage) Result {
 	rel, ok := cleanRel(a.Path)
 	if !ok {
 		return errorf(errOutside)
+	}
+	if secretPath(rel) {
+		return errorf("Error: reading secret files is not allowed: %s", a.Path)
 	}
 	s.fsMu.RLock()
 	defer s.fsMu.RUnlock()
@@ -575,7 +619,7 @@ func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result 
 		return errorf("Error: not a directory: %s", a.Path)
 	}
 	for _, part := range strings.Split(rel, "/") {
-		if skipDirs[part] {
+		if skipDirs[part] || strings.EqualFold(part, ".git") {
 			return Result{Text: "No matches."}
 		}
 	}
@@ -597,9 +641,12 @@ func searchContent(ctx context.Context, s *Server, args json.RawMessage) Result 
 			return nil // unreadable: skip it
 		}
 		if d.IsDir() {
-			if p != rel && skipDirs[d.Name()] {
+			if p != rel && (skipDirs[d.Name()] || strings.EqualFold(d.Name(), ".git")) {
 				return fs.SkipDir
 			}
+			return nil
+		}
+		if secretPath(p) {
 			return nil
 		}
 		if a.Glob != "" {

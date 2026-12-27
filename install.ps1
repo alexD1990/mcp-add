@@ -76,6 +76,16 @@ $ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very
             }
         }
 
+        $gh = Get-Command gh -ErrorAction SilentlyContinue
+        if ($gh) {
+            Write-Host 'Verifying release attestation...'
+            & $gh.Source attestation verify (Join-Path $tmp 'checksums.txt') --repo $Repo
+            if ($LASTEXITCODE -ne 0) { Fail 'release attestation verification failed for checksums.txt' }
+            Write-Host 'Attestation OK'
+        } else {
+            Write-Host 'note: gh CLI not found; skipping release attestation verification' -ForegroundColor Yellow
+        }
+
         $line = Get-Content (Join-Path $tmp 'checksums.txt') |
             Where-Object { $_ -match ('\s' + [regex]::Escape($archive) + '$') } |
             Select-Object -First 1

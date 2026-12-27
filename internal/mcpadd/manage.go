@@ -78,9 +78,18 @@ func removeEntries(c *Client, configPath string, names []string) (backup string,
 // folder itself if nothing else is in it. The user's own tools in tools.json
 // are kept, but no longer approved. Reports whether .mcp/ is gone.
 func removeLocal(dir string) (bool, error) {
-	for _, f := range []string{localConfig(dir), localScript(dir), oldScript(dir)} {
-		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	exists, err := checkMCPDir(dir)
+	if err != nil {
+		return false, err
+	}
+	if exists {
+		if err := checkLocalFiles(dir, localConfig(dir), localScript(dir), oldScript(dir), customFile(dir)); err != nil {
 			return false, err
+		}
+		for _, f := range []string{localConfig(dir), localScript(dir), oldScript(dir)} {
+			if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return false, err
+			}
 		}
 	}
 	if err := os.RemoveAll(filepath.Join(mcpDir(dir), "__pycache__")); err != nil {

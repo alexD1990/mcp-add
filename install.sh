@@ -54,6 +54,15 @@ echo "Downloading mcp $VERSION ($os/$arch)..."
 curl -fsSL "$base/$archive" -o "$tmp/$archive" || fail "download failed: $base/$archive"
 curl -fsSL "$base/checksums.txt" -o "$tmp/checksums.txt" || fail "download failed: $base/checksums.txt"
 
+if command -v gh >/dev/null 2>&1; then
+  echo "Verifying release attestation..."
+  gh attestation verify "$tmp/checksums.txt" --repo "$REPO" >/dev/null ||
+    fail "release attestation verification failed for checksums.txt"
+  echo "Attestation OK"
+else
+  echo "note: gh CLI not found; skipping release attestation verification"
+fi
+
 expected=$(awk -v f="$archive" '$2 == f || $2 == "*"f { print $1; exit }' "$tmp/checksums.txt")
 [ -n "$expected" ] || fail "$archive is not in checksums.txt"
 if command -v sha256sum >/dev/null 2>&1; then

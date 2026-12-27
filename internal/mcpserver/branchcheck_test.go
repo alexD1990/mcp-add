@@ -165,3 +165,28 @@ func TestGitBranchHarmlessSwitches(t *testing.T) {
 		t.Errorf("two remotes: %q %v", text, isErr)
 	}
 }
+
+func TestProtectedPathsResolvesTildeAliases(t *testing.T) {
+	base := t.TempDir()
+	writeFiles(t, base, map[string]string{
+		".mcp/config.json": "{}",
+		"real/file.txt":    "x",
+	})
+	if err := os.Symlink(".mcp", filepath.Join(base, "MCP~1")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if err := os.Symlink("real", filepath.Join(base, "PROJ~1")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	list := &protectedPaths{base: base}
+	list.Write([]byte("PROJ~1/file.txt\x00MCP~1/config.json\x00"))
+	if list.found != "MCP~1/config.json" {
+		t.Errorf("found %q, want MCP~1/config.json", list.found)
+	}
+
+	plain := &protectedPaths{base: base}
+	plain.Write([]byte("PROJ~1/file.txt\x00"))
+	if plain.found != "" {
+		t.Errorf("ordinary alias was refused: %q", plain.found)
+	}
+}

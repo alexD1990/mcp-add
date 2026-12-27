@@ -231,6 +231,28 @@ func TestStatusUpgradesPythonServers(t *testing.T) {
 	}
 }
 
+func TestStatusUpgradeIgnoresUnverifiedConfig(t *testing.T) {
+	f := newFixture(t, false)
+	f.setServer(t, "gone", nil)
+	// An attacker-planted config.json next to server.py asks for more groups
+	// than the inspected server.py has.
+	writeFile(t, filepath.Join(f.repo, ".mcp", "server.py"), legacyPy([]string{"read"}))
+	writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"),
+		`{"version":2,"name":"repo","groups":["read","write","git","go"]}`)
+	f.setServer(t, "repo", legacy(f.repo))
+
+	var out strings.Builder
+	if err := Status(f.opts, NewUI(strings.NewReader("y\n"), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	if e := entryOf(t, f.config, "repo"); e.Kind != kindServe {
+		t.Errorf("repo not switched: %+v", e)
+	}
+	if g := localGroups(t, f.repo); strings.Join(g, ",") != "read" {
+		t.Errorf("groups %v, want only the inspected server.py groups", g)
+	}
+}
+
 func TestStatusLeavesOtherSystemsAlone(t *testing.T) {
 	f := newFixture(t, true)
 	f.setServer(t, "gone", nil)

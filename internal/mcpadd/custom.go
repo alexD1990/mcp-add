@@ -34,6 +34,13 @@ func customFile(dir string) string { return filepath.Join(dir, ".mcp", "tools.js
 // readCustomFile returns the content of dir/.mcp/tools.json, and whether it
 // is there.
 func readCustomFile(dir string) (data []byte, exists bool, err error) {
+	ok, err := checkMCPDir(dir)
+	if err != nil {
+		return nil, true, err
+	}
+	if !ok {
+		return nil, false, nil
+	}
 	path := customFile(dir)
 	fi, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -41,6 +48,9 @@ func readCustomFile(dir string) (data []byte, exists bool, err error) {
 	}
 	if err != nil {
 		return nil, true, err
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		return nil, true, fmt.Errorf("%s must not be a symlink", path)
 	}
 	if !fi.Mode().IsRegular() {
 		return nil, true, fmt.Errorf("%s is not a regular file", path)
@@ -70,7 +80,8 @@ func parseCustom(dir string, data []byte) ([]mcpserver.CustomTool, error) {
 
 type approvals struct {
 	Version  int               `json:"version"`
-	Approved map[string]string `json:"approved"` // project folder → SHA-256 of its tools.json
+	Approved map[string]string `json:"approved"`          // project folder → SHA-256 of its tools.json
+	Configs  map[string]string `json:"configs,omitempty"` // project folder → SHA-256 of its .mcp/config.json
 }
 
 // approvalsPath is where approvals are kept. It fails without a home folder,
@@ -181,6 +192,66 @@ func setApproval(dir string, data []byte) error {
 			return err
 		}
 		a.Approved[real] = hashOf(data)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return writeJSONAtomic(path, a)
+}
+
+// isConfigApproved reports whether the user approved exactly data for dir as
+// its .mcp/config.json.
+func isConfigApproved(dir string, data []byte) (bool, error) {
+	path, err := approvalsPath(dir)
+	if err != nil {
+		return false, err
+	}
+	a, err := readApprovals(path)
+	if err != nil {
+		return false, err
+	}
+	for d, hash := range a.Configs {
+		if filepath.IsAbs(d) && sameDir(d, dir) {
+			return hash == hashOf(data), nil
+		}
+	}
+	return false, nil
+}
+
+// ConfigApproved reports whether data is the approved .mcp/config.json for
+// dir. It is for mcp serve.
+func ConfigApproved(dir string, data []byte) (bool, error) {
+	return isConfigApproved(dir, data)
+}
+
+// setConfigApproval replaces the approved .mcp/config.json for dir with data,
+// or with nothing when data is nil.
+func setConfigApproval(dir string, data []byte) error {
+	path, err := approvalsPath(dir)
+	if err != nil {
+		return err
+	}
+	a, err := readApprovals(path)
+	if err != nil {
+		return err
+	}
+	if a.Configs == nil {
+		a.Configs = map[string]string{}
+	}
+	changed := false
+	for d := range a.Configs {
+		if sameDir(d, dir) {
+			delete(a.Configs, d)
+			changed = true
+		}
+	}
+	if data != nil {
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return err
+		}
+		a.Configs[real] = hashOf(data)
 		changed = true
 	}
 	if !changed {
@@ -395,7 +466,14 @@ func (u *UI) reloadApps(dir string) {
 }
 
 func createCustomFile(dir string) error {
-	f, err := os.OpenFile(customFile(dir), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if _, err := checkMCPDir(dir); err != nil {
+		return err
+	}
+	path := customFile(dir)
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("%s must not be a symlink", path)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}

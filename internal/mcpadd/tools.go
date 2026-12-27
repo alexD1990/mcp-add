@@ -3,6 +3,7 @@ package mcpadd
 import (
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/alexD1990/mcp-add/internal/mcpserver"
 )
@@ -11,6 +12,17 @@ import (
 type ToolGroup struct {
 	Name  string
 	Tools []string
+}
+
+// stripControl removes control characters so names from project files can't
+// inject terminal escape sequences when printed or shown to an app.
+func stripControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 // ParseTools returns the names of the functions marked with @mcp.tool() in a
@@ -26,7 +38,9 @@ func ParseTools(serverPy string) []string {
 		case pending && (strings.HasPrefix(t, "def ") || strings.HasPrefix(t, "async def ")):
 			t = strings.TrimPrefix(strings.TrimPrefix(t, "async "), "def ")
 			if i := strings.IndexByte(t, '('); i > 0 {
-				out = append(out, strings.TrimSpace(t[:i]))
+				if name := strings.TrimSpace(stripControl(t[:i])); name != "" {
+					out = append(out, name)
+				}
 			}
 			pending = false
 		}

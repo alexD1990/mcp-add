@@ -98,6 +98,43 @@ func TestReadFile(t *testing.T) {
 	}
 }
 
+func TestReadAndSearchBlockSecretFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".env":             "FROM_ENV=leak-token\n",
+		".env.local":       "FROM_LOCAL=leak-token\n",
+		".git/config":      "[remote]\nurl=leak-token\n",
+		"server.key":       "PRIVATE KEY leak-token\n",
+		"cert.pem":         "CERTIFICATE leak-token\n",
+		"id_rsa":           "SSH KEY leak-token\n",
+		"credentials.json": `{"token":"leak-token"}`,
+		".env.example":     "EXAMPLE=example-token\n",
+		"notes.txt":        "visible-token\n",
+	})
+	c := start(t, dir, []string{"read"})
+	for _, p := range []string{".env", ".env.local", ".git/config", "server.key", "cert.pem", "id_rsa", "credentials.json"} {
+		text, isErr := c.call("read_file", map[string]any{"path": p})
+		if !isErr || !strings.Contains(text, "not allowed") {
+			t.Errorf("read_file(%q) = %q, %v; want refusal", p, text, isErr)
+		}
+	}
+	if text, isErr := c.call("read_file", map[string]any{"path": ".env.example"}); isErr || !strings.Contains(text, "example-token") {
+		t.Errorf("read_file(.env.example) = %q, %v", text, isErr)
+	}
+	text, isErr := c.call("search_content", map[string]any{"path": ".", "query": "leak-token"})
+	if isErr || strings.Contains(text, "leak-token") || text != "No matches." {
+		t.Errorf("search_content leaked secret: %q %v", text, isErr)
+	}
+	text, isErr = c.call("search_content", map[string]any{"path": ".", "query": "example-token"})
+	if isErr || !strings.Contains(text, ".env.example:1:") {
+		t.Errorf("search_content(.env.example) = %q %v", text, isErr)
+	}
+	text, isErr = c.call("search_content", map[string]any{"path": ".", "query": "visible-token"})
+	if isErr || !strings.Contains(text, "notes.txt:1:") {
+		t.Errorf("search_content(notes.txt) = %q %v", text, isErr)
+	}
+}
+
 func TestSymlinksOutsideAreRefused(t *testing.T) {
 	outside := t.TempDir()
 	writeFiles(t, outside, map[string]string{"secret.txt": "secret", "d/x.txt": "secret"})
