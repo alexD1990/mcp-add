@@ -310,7 +310,20 @@ func renameWithRetry(src, dst string) error {
 // crash never leaves a half-written client config. Keeps existing file mode
 // and writes through symlinks.
 func writeJSONAtomic(path string, v any) error {
-	path = resolveTargetPath(path)
+	return writeJSONAtomicMode(path, v, true)
+}
+
+// writeJSONAtomicNoFollow is writeJSONAtomic without following symlinks.
+func writeJSONAtomicNoFollow(path string, v any) error {
+	return writeJSONAtomicMode(path, v, false)
+}
+
+func writeJSONAtomicMode(path string, v any, follow bool) error {
+	if follow {
+		path = resolveTargetPath(path)
+	} else if fi, err := os.Lstat(path); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("%s must not be a symlink", path)
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)

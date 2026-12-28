@@ -184,7 +184,7 @@ func TestCustomRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	if os.Symlink(target, f.file) == nil {
-		refuse("symlink", f.repo, "not a regular file")
+		refuse("symlink", f.repo, "symlink")
 	}
 }
 

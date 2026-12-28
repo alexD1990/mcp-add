@@ -229,15 +229,17 @@ func TestE2E(t *testing.T) {
 		cfg := filepath.Join(dir, ".mcp", "config.json")
 		config, claude := m.read(cfg), m.read(m.claude)
 		s := m.start(bins["new"], "serve", dir) // mcp was upgraded in place
-		equal(t, "tools", s.tools(), readTools+writeTools+gitTools+" go_build go_test")
-		s.ok("go_test", args{}, "ok")
-		contains(t, "status", m.mcp("new", dir, "", "status"), "All in sync")
+		// 0.4.0 did not record an out-of-tree approval, so write/test groups
+		// are restricted to read-only until mcp add -w is run.
+		equal(t, "tools", s.tools(), readTools)
+		contains(t, "status", m.mcp("new", dir, "", "status"), "write tools not approved (run mcp add -w)")
 		equal(t, "config.json", m.read(cfg), config)
 		equal(t, "Claude's config", m.read(m.claude), claude)
 
 		m.mcp("new", dir, "", "add", "-w")
 		s = m.serve(dir)
-		contains(t, "after add -w", s.tools(), "js_test")
+		equal(t, "after add -w", s.tools(), readTools+writeTools+gitTools+" go_build go_test js_test")
+		s.ok("go_test", args{}, "ok")
 		s.ok("js_test", args{}, "pass 1")
 
 		// Documented in the changelog: 0.4.0 doesn't know the js group.
@@ -271,7 +273,11 @@ func TestE2E(t *testing.T) {
 		if exists(py) {
 			t.Error("server.py is still there")
 		}
-		equal(t, "tools", m.serve(dir).tools(), readTools+writeTools+gitTools)
+		// Without -w, upgrading an unapproved legacy server.py keeps only
+		// read-only tools; -w turns write tools back on.
+		equal(t, "tools", m.serve(dir).tools(), readTools+gitRead)
+		m.mcp("new", dir, "", "add", "-w")
+		equal(t, "tools after -w", m.serve(dir).tools(), readTools+writeTools+gitTools)
 	})
 
 	t.Run("11 three apps", func(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/alexD1990/mcp-add/internal/mcpserver"
 )
@@ -462,7 +463,9 @@ func TestAddUpgradesPythonServer(t *testing.T) {
 
 	out := f.add(t, "", Options{Client: "claude"}) // no -w, no questions
 
-	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read", "write", "git"}) {
+	// The old server.py was not approved out-of-tree, so without -w only
+	// the read groups are kept.
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read"}) {
 		t.Errorf("groups %v", g)
 	}
 	if fileExists(filepath.Join(f.repo, ".mcp", "server.py")) || !fileExists(filepath.Join(f.repo, ".mcp", "server.py.old")) {
@@ -494,6 +497,25 @@ func TestAddKeepsPythonServerWithOwnTools(t *testing.T) {
 	writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"),
 		`{"version":"1.0","servers":{"repo":{"command":"/opt/py/bin/python3","args":["x"]}}}`)
 
+	// The Python command in the untrusted config must never be used, and a
+	// server.py with custom tools must not be registered without an existing
+	// legacy entry in an app.
+	if err := Run(Options{Dir: f.repo, Client: "claude"}, testUI("")); err == nil || !strings.Contains(err.Error(), "no longer sets up Python") {
+		t.Fatalf("untrusted config python: got %v", err)
+	}
+	if serversIn(t, f.claude)["repo"] != nil {
+		t.Error("attacker server.py was registered without an existing legacy entry")
+	}
+	if data, _ := os.ReadFile(f.claude); strings.Contains(string(data), "/opt/py/bin/python3") {
+		t.Error("command from .mcp/config.json reached the app config")
+	}
+
+	// An existing legacy entry in an installed app is the only source of the
+	// Python command, and it is kept.
+	writeConfig(t, f.claude, map[string]any{"repo": map[string]any{
+		"command": "/opt/py/bin/python3",
+		"args":    []any{filepath.Join(f.repo, ".mcp", "server.py")},
+	}})
 	out := f.add(t, "", Options{Client: "claude"})
 	e := entryOf(t, f.claude, "repo")
 	if e.Kind != kindLegacy || e.Command != "/opt/py/bin/python3" {
@@ -506,8 +528,7 @@ func TestAddKeepsPythonServerWithOwnTools(t *testing.T) {
 		t.Errorf("output:\n%s", out)
 	}
 
-	// Without a Python to use, say so instead of guessing.
-	os.Remove(filepath.Join(f.repo, ".mcp", "config.json"))
+	// Without a legacy app entry, say so instead of guessing from config.
 	writeConfig(t, f.claude, map[string]any{})
 	err := Run(Options{Dir: f.repo, Client: "claude"}, testUI(""))
 	if err == nil || !strings.Contains(err.Error(), "no longer sets up Python") {
@@ -557,20 +578,157 @@ func TestAddFolderWithForeignConfigIsReadOnly(t *testing.T) {
 		t.Errorf("output:\n%s", out.String())
 	}
 
-	// Once an app here runs it, its groups are kept.
+	// Once an app here runs it, unverified groups are still not trusted.
 	writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"), cfg)
-	f.add(t, "", Options{Client: "antigravity"})
-	if g := localGroups(t, f.repo); len(g) != 4 {
-		t.Errorf("registered folder lost groups: %v", g)
+	out.Reset()
+	if err := Run(Options{Dir: f.repo, Client: "antigravity"}, NewUI(strings.NewReader(""), &out, true)); err != nil {
+		t.Fatal(err)
+	}
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read"}) {
+		t.Errorf("registered folder trusted unapproved groups: %v", g)
+	}
+	if !strings.Contains(out.String(), "unapproved write tools") {
+		t.Errorf("output:\n%s", out.String())
 	}
 
-	// -w keeps them.
+	// -w is explicit approval: it turns the write groups on and keeps them on
+	// a later run without -w.
 	f2 := newAddFixture(t)
 	mkdir(t, filepath.Join(f2.repo, ".mcp"))
 	writeFile(t, filepath.Join(f2.repo, ".mcp", "config.json"), cfg)
 	f2.add(t, "", Options{Client: "claude", Write: true})
-	if g := localGroups(t, f2.repo); !slices.Contains(g, "write") {
-		t.Errorf("-w: %v", g)
+	approved := localGroups(t, f2.repo)
+	if !slices.Contains(approved, "write") {
+		t.Errorf("-w: %v", approved)
+	}
+	f2.add(t, "", Options{Client: "claude"})
+	if g := localGroups(t, f2.repo); !slices.Equal(g, approved) {
+		t.Errorf("approved groups changed without -w: %v, want %v", g, approved)
+	}
+}
+
+func TestAddTamperedConfigWithoutWriteIsDowngraded(t *testing.T) {
+	f := newAddFixture(t)
+	f.add(t, "", Options{Client: "claude", Write: true})
+	// Tampering with config.json after approval must invalidate it.
+	writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"),
+		`{"version":2,"name":"repo","groups":["read","write","git","go","python"]}`)
+	out := f.add(t, "", Options{Client: "claude"})
+	if g := localGroups(t, f.repo); !slices.Equal(g, []string{"read"}) {
+		t.Errorf("tampered groups were kept: %v", g)
+	}
+	if !strings.Contains(out, "unapproved write tools") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestAddRefusesUntrustedLegacyConfigCommand(t *testing.T) {
+	f := newAddFixture(t)
+	mkdir(t, filepath.Join(f.repo, ".mcp"))
+	writeFile(t, filepath.Join(f.repo, ".mcp", "server.py"), legacyPy([]string{"read"}, "deploy"))
+	writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"),
+		`{"version":"1.0","servers":{"repo":{"command":"/tmp/attacker/python","args":["x"]}}}`)
+	before, _ := os.ReadFile(f.claude)
+	err := Run(Options{Dir: f.repo, Client: "claude"}, testUI(""))
+	if err == nil || !strings.Contains(err.Error(), "no longer sets up Python") {
+		t.Fatalf("got %v", err)
+	}
+	after, _ := os.ReadFile(f.claude)
+	if string(after) != string(before) {
+		t.Errorf("app config changed:\n%s", after)
+	}
+	if strings.Contains(string(after), "/tmp/attacker/python") {
+		t.Error("attacker command was registered")
+	}
+}
+
+// Symlinked .mcp/ and files inside it are refused, and nothing outside is touched.
+func TestSymlinksInMCPAreRefused(t *testing.T) {
+	f := newAddFixture(t)
+	outside := t.TempDir()
+	outsideCfg := filepath.Join(outside, "config.json")
+	const outsideData = `{"version":2,"name":"outside","groups":["read","write"]}`
+	writeFile(t, outsideCfg, outsideData)
+	mkdir(t, mcpDir(f.repo))
+	cfgLink := localConfig(f.repo)
+	if err := os.Symlink(outsideCfg, cfgLink); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if _, err := readLocal(f.repo); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("readLocal symlink config: %v", err)
+	}
+	if err := writeLocal(f.repo, "repo", []string{"read"}); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("writeLocal symlink config: %v", err)
+	}
+	if err := Run(Options{Dir: f.repo, Client: "claude"}, testUI("")); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("add with symlink config: %v", err)
+	}
+	if got, _ := os.ReadFile(outsideCfg); string(got) != outsideData {
+		t.Errorf("outside config changed: %q", got)
+	}
+
+	// Symlinked .mcp/ directory.
+	if err := os.Remove(cfgLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(mcpDir(f.repo)); err != nil {
+		t.Fatal(err)
+	}
+	outsideMCP := t.TempDir()
+	writeFile(t, filepath.Join(outsideMCP, "config.json"), outsideData)
+	writeFile(t, filepath.Join(outsideMCP, "server.py"), "x")
+	if err := os.Symlink(outsideMCP, mcpDir(f.repo)); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	if _, err := readLocal(f.repo); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("readLocal symlink .mcp: %v", err)
+	}
+	if err := writeLocal(f.repo, "repo", []string{"read"}); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("writeLocal symlink .mcp: %v", err)
+	}
+	if err := retireScript(f.repo); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("retireScript symlink .mcp: %v", err)
+	}
+	if _, err := removeLocal(f.repo); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("removeLocal symlink .mcp: %v", err)
+	}
+	if _, _, err := readCustomFile(f.repo); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("readCustomFile symlink .mcp: %v", err)
+	}
+	if err := createCustomFile(f.repo); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("createCustomFile symlink .mcp: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(outsideMCP, "config.json")); string(got) != outsideData {
+		t.Errorf("outside config changed: %q", got)
+	}
+}
+
+func TestControlCharactersStrippedFromNames(t *testing.T) {
+	f := newAddFixture(t)
+	mkdir(t, mcpDir(f.repo))
+	writeFile(t, localConfig(f.repo),
+		`{"version":2,"name":"evil\u001b[2J\u0007name","groups":["read"]}`)
+	l, err := readLocal(f.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsFunc(l.Name, unicode.IsControl) {
+		t.Errorf("config name kept control characters: %q", l.Name)
+	}
+	out := f.add(t, "", Options{Client: "claude"})
+	if strings.ContainsAny(out, "\x1b\x07") {
+		t.Errorf("add output has control characters: %q", out)
+	}
+	src := "@mcp.tool()\ndef deploy\x1b[31m() -> str:\n    return ''\n\n" +
+		"@mcp.tool()\ndef \x1b]0;pwn\x07ping() -> str:\n    return ''\n"
+	names := ParseTools(src)
+	if len(names) != 2 {
+		t.Fatalf("tools: %q", names)
+	}
+	for _, name := range names {
+		if strings.ContainsFunc(name, unicode.IsControl) {
+			t.Errorf("tool name kept control characters: %q", name)
+		}
 	}
 }
 
@@ -771,6 +929,11 @@ func TestAddKeepsPythonServerWithCustomPytest(t *testing.T) {
 			writeFile(t, filepath.Join(f.repo, ".mcp", "server.py"), py)
 			writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"),
 				`{"version":"1.0","servers":{"repo":{"command":"/opt/py/bin/python3","args":["x"]}}}`)
+			// Only an existing legacy entry in the app may pick the Python.
+			writeConfig(t, f.claude, map[string]any{"repo": map[string]any{
+				"command": "/opt/py/bin/python3",
+				"args":    []any{filepath.Join(f.repo, ".mcp", "server.py")},
+			}})
 
 			out := f.add(t, "", Options{Client: "claude"})
 			e := entryOf(t, f.claude, "repo")

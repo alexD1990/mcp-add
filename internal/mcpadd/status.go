@@ -123,7 +123,7 @@ func (t statusTable) print(rows []statusRow) {
 // the entry can only be removed; moved means its mcp binary is gone; old
 // means it runs a server.py that the built-in server can take over.
 func statusEntry(e Entry) (row statusRow, stale, moved, old bool) {
-	row = statusRow{name: e.Name, path: e.Dir, mode: "-"}
+	row = statusRow{name: stripControl(e.Name), path: e.Dir, mode: "-"}
 	if e.Foreign() {
 		row.foreign, row.note = true, "("+e.Where()+")"
 		return row, false, false, false
@@ -157,12 +157,21 @@ func statusEntry(e Entry) (row statusRow, stale, moved, old bool) {
 			row.problem = "not set up (no .mcp/config.json)"
 			return row, true, false, false
 		}
-		row.groups = groupTools(l.ServedGroups())
+		groups := l.ServedGroups()
+		var notes []string
+		if beyondRead(groups) && !l.configApproved(e.Dir) {
+			groups = filterReadOnly(groups)
+			notes = append(notes, "write tools not approved (run mcp add -w)")
+		}
+		row.groups = groupTools(groups)
 		custom, note := customStatus(e.Dir)
 		if len(custom) > 0 {
 			row.groups = append(row.groups, ToolGroup{mcpserver.CustomGroup, custom})
 		}
-		row.note = note
+		if note != "" {
+			notes = append(notes, note)
+		}
+		row.note = strings.Join(notes, "; ")
 		row.mode = ServerMode(row.groups)
 		if e.Command != "" && !fileExists(e.Command) {
 			row.problem = "mcp not found at " + e.Command
@@ -240,7 +249,11 @@ func Status(opts Options, u *UI) error {
 	}
 	var sections []section
 	var all []statusRow
-	old := map[string]string{} // folder → server name, for servers still on Python
+	type legacyUpgrade struct {
+		name   string
+		groups []string
+	}
+	old := map[string]legacyUpgrade{} // folder → server name and groups, for servers still on Python
 	localRegistered := false
 	for _, t := range targets {
 		refs, err := ourServers(t.c, t.path)
@@ -261,13 +274,19 @@ func Status(opts Options, u *UI) error {
 				s.moved = append(s.moved, e)
 			}
 			if isOld {
-				name := e.Name
+				name := stripControl(e.Name)
 				if l, err := readLocal(e.Dir); err == nil && l.Name != "" {
 					name = l.Name
 				} else if name == "" {
 					name = localName(e.Dir)
 				}
-				old[e.Dir] = name
+				// Groups come only from the inspected server.py, never from an
+				// unverified .mcp/config.json.
+				var groups []string
+				if src, err := os.ReadFile(e.Script); err == nil {
+					groups, _ = mcpserver.CompleteGroups(ParseTools(string(src)))
+				}
+				old[e.Dir] = legacyUpgrade{name: name, groups: groups}
 			}
 		}
 		sections = append(sections, s)
@@ -424,7 +443,7 @@ func Status(opts Options, u *UI) error {
 		sort.Strings(dirs)
 		u.Printf("\n%s\n", u.Bold("These servers still run .mcp/server.py with Python. The built-in server has\nthe same tools and needs no Python:"))
 		for _, d := range dirs {
-			u.Printf("  - %s  %s\n", u.Bold(old[d]), u.Dim(d))
+			u.Printf("  - %s  %s\n", u.Bold(old[d].name), u.Dim(d))
 		}
 		if u.Confirm("Switch them to the built-in server?", false) {
 			// Update both selected sections and any other installed apps that
@@ -444,11 +463,7 @@ func Status(opts Options, u *UI) error {
 				}
 			}
 			for _, d := range dirs {
-				l, err := readLocal(d)
-				if err != nil {
-					return err
-				}
-				if err := upgradeFolder(d, old[d], l.ServedGroups()); err != nil {
+				if err := upgradeFolder(d, old[d].name, old[d].groups); err != nil {
 					return fmt.Errorf("%s: %w", d, err)
 				}
 				for _, t := range allTargets {

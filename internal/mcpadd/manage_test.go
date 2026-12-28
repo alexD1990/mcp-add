@@ -231,6 +231,28 @@ func TestStatusUpgradesPythonServers(t *testing.T) {
 	}
 }
 
+func TestStatusUpgradeIgnoresUnverifiedConfig(t *testing.T) {
+	f := newFixture(t, false)
+	f.setServer(t, "gone", nil)
+	// An attacker-planted config.json next to server.py asks for more groups
+	// than the inspected server.py has.
+	writeFile(t, filepath.Join(f.repo, ".mcp", "server.py"), legacyPy([]string{"read"}))
+	writeFile(t, filepath.Join(f.repo, ".mcp", "config.json"),
+		`{"version":2,"name":"repo","groups":["read","write","git","go"]}`)
+	f.setServer(t, "repo", legacy(f.repo))
+
+	var out strings.Builder
+	if err := Status(f.opts, NewUI(strings.NewReader("y\n"), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	if e := entryOf(t, f.config, "repo"); e.Kind != kindServe {
+		t.Errorf("repo not switched: %+v", e)
+	}
+	if g := localGroups(t, f.repo); strings.Join(g, ",") != "read" {
+		t.Errorf("groups %v, want only the inspected server.py groups", g)
+	}
+}
+
 func TestStatusLeavesOtherSystemsAlone(t *testing.T) {
 	f := newFixture(t, true)
 	f.setServer(t, "gone", nil)
@@ -324,8 +346,10 @@ func modeFixture(t *testing.T) fixture {
 	t.Helper()
 	f := newFixture(t, true)
 	rw := filepath.Join(f.root, "rw")
-	mkdir(t, filepath.Join(rw, ".mcp"))
-	writeFile(t, filepath.Join(rw, ".mcp", "config.json"), `{"version":2,"name":"rw","groups":["read","write","git"]}`)
+	mkdir(t, rw)
+	if err := writeLocal(rw, "rw", []string{"read", "write", "git"}); err != nil {
+		t.Fatal(err)
+	}
 	f.setServer(t, "gone", nil)
 	f.setServer(t, "rw", serve(f.exe, rw))
 	return f
@@ -494,5 +518,43 @@ func TestStatusUpgradeUpdatesAllInstalledClients(t *testing.T) {
 	}
 	if l, err := readLocal(repo); err != nil || l.Name != "custom-name" {
 		t.Errorf("server name lost in config.json: %+v %v", l, err)
+	}
+}
+
+func TestStatusFlagsUnapprovedWriteConfig(t *testing.T) {
+	f := newFixture(t, true)
+	rw := filepath.Join(f.root, "rw")
+	mkdir(t, filepath.Join(rw, ".mcp"))
+	writeFile(t, filepath.Join(rw, ".mcp", "config.json"), `{"version":2,"name":"rw","groups":["read","write","git"]}`)
+	f.setServer(t, "gone", nil)
+	f.setServer(t, "rw", serve(f.exe, rw))
+
+	out := statusOutput(t, f.opts)
+	if !strings.Contains(out, "write tools not approved (run mcp add -w)") {
+		t.Errorf("missing unapproved note:\n%s", out)
+	}
+	if strings.Contains(out, "read/write") {
+		t.Errorf("unapproved config should not show read/write mode:\n%s", out)
+	}
+}
+
+func TestRemoveClearsConfigApproval(t *testing.T) {
+	f := newFixture(t, true)
+	if err := writeLocal(f.repo, "repo", []string{"read", "write", "git"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(localConfig(f.repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := ConfigApproved(f.repo, data); err != nil || !ok {
+		t.Fatalf("expected approved before remove: ok=%v err=%v", ok, err)
+	}
+	var out strings.Builder
+	if err := Remove(f.opts, NewUI(strings.NewReader("y\n"), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := ConfigApproved(f.repo, data); err != nil || ok {
+		t.Errorf("config approval remained after remove: ok=%v err=%v", ok, err)
 	}
 }

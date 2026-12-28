@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -16,6 +18,7 @@ import (
 // protectedPaths finds the first protected path in a NUL-separated list
 // written to it. It looks at everything and keeps only the current path.
 type protectedPaths struct {
+	base  string
 	part  []byte
 	found string
 }
@@ -26,7 +29,7 @@ func (w *protectedPaths) Write(p []byte) (int, error) {
 			w.part = append(w.part, c)
 			continue
 		}
-		if path := string(w.part); w.found == "" && blockedParts(strings.Split(path, "/")) != "" {
+		if path := string(w.part); w.found == "" && w.blocked(path) {
 			w.found = path
 		}
 		w.part = w.part[:0]
@@ -34,10 +37,56 @@ func (w *protectedPaths) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func (w *protectedPaths) blocked(path string) bool {
+	if blockedParts(strings.Split(path, "/")) != "" {
+		return true
+	}
+	if w.base == "" || !strings.Contains(path, "~") {
+		return false
+	}
+	for _, resolved := range resolveShortPath(w.base, path) {
+		if blockedParts(strings.Split(resolved, "/")) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveShortPath returns slash-separated paths with the longest existing
+// prefix of path resolved through EvalSymlinks. On Windows that expands 8.3
+// short names such as MCP~1 to the real directory name.
+func resolveShortPath(base, path string) []string {
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		realBase = base
+	}
+	parts := strings.Split(path, "/")
+	for i := len(parts); i >= 1; i-- {
+		prefix := filepath.Join(base, filepath.FromSlash(strings.Join(parts[:i], "/")))
+		if _, err := os.Lstat(prefix); err != nil {
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(prefix)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(realBase, resolved)
+		if err != nil {
+			rel = resolved
+		}
+		full := filepath.ToSlash(rel)
+		if i < len(parts) {
+			full += "/" + strings.Join(parts[i:], "/")
+		}
+		return []string{full}
+	}
+	return nil
+}
+
 // findProtected runs a git command that lists paths (with -z) and returns the
 // first protected one, or an error message when git could not list them.
 func (s *Server) findProtected(ctx context.Context, args ...string) (path, errMsg string) {
-	list := &protectedPaths{}
+	list := &protectedPaths{base: s.base}
 	stderr := &limitedBuffer{max: s.runLimit()}
 	res := s.runTo(ctx, gitTimeout, nil, list, stderr, func() string {
 		return truncate(strings.TrimSpace(stderr.buf.String()))
