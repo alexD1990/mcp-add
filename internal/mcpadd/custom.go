@@ -319,6 +319,14 @@ func keepsCustom(dir string) bool {
 	return exists && (err != nil || !bytes.Equal(data, []byte(emptyCustom)))
 }
 
+// forgetConfigApproval drops the config approval for dir.
+func forgetConfigApproval(dir string) error {
+	if _, err := approvalsPath(dir); err != nil {
+		return nil // nothing can be approved for it
+	}
+	return setConfigApproval(dir, nil)
+}
+
 // forgetCustom drops the approval for dir, and the tools.json if it is the
 // empty one that mcp custom made.
 func forgetCustom(dir string) error {

@@ -6,6 +6,37 @@ All notable changes to `mcp` are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-28
+
+### Security
+
+- `.mcp/config.json` tool groups beyond `read` and `git_read` now require
+  out-of-tree approval in `~/.mcp-add/approvals.json`, recorded by `mcp add -w`
+  (and cleared by `mcp remove`). Unapproved or modified configs are restricted
+  to read-only tools by `mcp serve` and flagged in `mcp status`. **Existing
+  projects using `-w` must run `mcp add -w` once after upgrading** to approve
+  their `.mcp/config.json`.
+- `read_file` and `search_content` now refuse `.git/` and common secret files
+  (`.env`, `.env.*` except `.env.example`/`.env.sample`/`.env.template`,
+  `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa`, `id_ed25519`, `id_ecdsa`,
+  `id_dsa`, `.npmrc`, `.netrc`, `.pypirc`, and `credentials.json`).
+- `mcp serve` and `mcp add` refuse symlinked `.mcp/` directories and files,
+  cap `.mcp/config.json` and `.mcp/server.py` at 64 KiB, strip control
+  characters from server and tool names, and never trust Python commands from
+  `.mcp/config.json`.
+- `git_commit` and `git_branch` delete now disable repository hooks
+  (`core.hooksPath=/dev/null`), `git_branch` checks Windows 8.3 short-name
+  aliases against protected paths, and Windows `.bat`/`.cmd` execution rejects
+  unsafe shell metacharacters including `\r` and `\n`.
+- Release artifacts now include GitHub build provenance attestations for
+  `checksums.txt`, verified by `install.sh` and `install.ps1` when an
+  authenticated `gh` CLI with attestation support is available.
+
+### Fixed
+
+- OpenCode: `mcp add`, `mcp status`, `mcp remove`, and `mcp custom` now note
+  how to restart OpenCode's background service so config changes take effect.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

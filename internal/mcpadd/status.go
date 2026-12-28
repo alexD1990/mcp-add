@@ -157,12 +157,21 @@ func statusEntry(e Entry) (row statusRow, stale, moved, old bool) {
 			row.problem = "not set up (no .mcp/config.json)"
 			return row, true, false, false
 		}
-		row.groups = groupTools(l.ServedGroups())
+		groups := l.ServedGroups()
+		var notes []string
+		if beyondRead(groups) && !l.configApproved(e.Dir) {
+			groups = filterReadOnly(groups)
+			notes = append(notes, "write tools not approved (run mcp add -w)")
+		}
+		row.groups = groupTools(groups)
 		custom, note := customStatus(e.Dir)
 		if len(custom) > 0 {
 			row.groups = append(row.groups, ToolGroup{mcpserver.CustomGroup, custom})
 		}
-		row.note = note
+		if note != "" {
+			notes = append(notes, note)
+		}
+		row.note = strings.Join(notes, "; ")
 		row.mode = ServerMode(row.groups)
 		if e.Command != "" && !fileExists(e.Command) {
 			row.problem = "mcp not found at " + e.Command

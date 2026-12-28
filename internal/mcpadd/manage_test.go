@@ -346,8 +346,10 @@ func modeFixture(t *testing.T) fixture {
 	t.Helper()
 	f := newFixture(t, true)
 	rw := filepath.Join(f.root, "rw")
-	mkdir(t, filepath.Join(rw, ".mcp"))
-	writeFile(t, filepath.Join(rw, ".mcp", "config.json"), `{"version":2,"name":"rw","groups":["read","write","git"]}`)
+	mkdir(t, rw)
+	if err := writeLocal(rw, "rw", []string{"read", "write", "git"}); err != nil {
+		t.Fatal(err)
+	}
 	f.setServer(t, "gone", nil)
 	f.setServer(t, "rw", serve(f.exe, rw))
 	return f
@@ -516,5 +518,43 @@ func TestStatusUpgradeUpdatesAllInstalledClients(t *testing.T) {
 	}
 	if l, err := readLocal(repo); err != nil || l.Name != "custom-name" {
 		t.Errorf("server name lost in config.json: %+v %v", l, err)
+	}
+}
+
+func TestStatusFlagsUnapprovedWriteConfig(t *testing.T) {
+	f := newFixture(t, true)
+	rw := filepath.Join(f.root, "rw")
+	mkdir(t, filepath.Join(rw, ".mcp"))
+	writeFile(t, filepath.Join(rw, ".mcp", "config.json"), `{"version":2,"name":"rw","groups":["read","write","git"]}`)
+	f.setServer(t, "gone", nil)
+	f.setServer(t, "rw", serve(f.exe, rw))
+
+	out := statusOutput(t, f.opts)
+	if !strings.Contains(out, "write tools not approved (run mcp add -w)") {
+		t.Errorf("missing unapproved note:\n%s", out)
+	}
+	if strings.Contains(out, "read/write") {
+		t.Errorf("unapproved config should not show read/write mode:\n%s", out)
+	}
+}
+
+func TestRemoveClearsConfigApproval(t *testing.T) {
+	f := newFixture(t, true)
+	if err := writeLocal(f.repo, "repo", []string{"read", "write", "git"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(localConfig(f.repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := ConfigApproved(f.repo, data); err != nil || !ok {
+		t.Fatalf("expected approved before remove: ok=%v err=%v", ok, err)
+	}
+	var out strings.Builder
+	if err := Remove(f.opts, NewUI(strings.NewReader("y\n"), &out, false)); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := ConfigApproved(f.repo, data); err != nil || ok {
+		t.Errorf("config approval remained after remove: ok=%v err=%v", ok, err)
 	}
 }

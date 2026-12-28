@@ -98,6 +98,9 @@ func removeLocal(dir string) (bool, error) {
 	if err := forgetCustom(dir); err != nil {
 		return false, err
 	}
+	if err := forgetConfigApproval(dir); err != nil {
+		return false, err
+	}
 	if err := os.Remove(mcpDir(dir)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return true, nil

@@ -78,10 +78,29 @@ $ProgressPreference = 'SilentlyContinue' # the progress bar makes downloads very
 
         $gh = Get-Command gh -ErrorAction SilentlyContinue
         if ($gh) {
-            Write-Host 'Verifying release attestation...'
-            & $gh.Source attestation verify (Join-Path $tmp 'checksums.txt') --repo $Repo
-            if ($LASTEXITCODE -ne 0) { Fail 'release attestation verification failed for checksums.txt' }
-            Write-Host 'Attestation OK'
+            $prevEAP = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                & $gh.Source attestation verify --help *> $null
+                $hasAttest = ($LASTEXITCODE -eq 0)
+                $hasAuth = $false
+                if ($hasAttest) {
+                    & $gh.Source auth status *> $null
+                    $hasAuth = ($LASTEXITCODE -eq 0)
+                }
+            } finally {
+                $ErrorActionPreference = $prevEAP
+            }
+            if (-not $hasAttest) {
+                Write-Host 'note: gh CLI is too old for attestation verify; skipping release attestation verification' -ForegroundColor Yellow
+            } elseif (-not $hasAuth) {
+                Write-Host 'note: gh CLI is not logged in; skipping release attestation verification' -ForegroundColor Yellow
+            } else {
+                Write-Host 'Verifying release attestation...'
+                & $gh.Source attestation verify (Join-Path $tmp 'checksums.txt') --repo $Repo
+                if ($LASTEXITCODE -ne 0) { Fail 'release attestation verification failed for checksums.txt' }
+                Write-Host 'Attestation OK'
+            }
         } else {
             Write-Host 'note: gh CLI not found; skipping release attestation verification' -ForegroundColor Yellow
         }
